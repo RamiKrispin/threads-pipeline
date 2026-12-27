@@ -31,6 +31,7 @@ def isolated(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(socket.socket, "connect", refuse)
     monkeypatch.setattr(schedule, "_launchctl", refuse)
+    monkeypatch.setattr(Database, "dagster_is_on", lambda _: False)
 
 
 @pytest.fixture
@@ -65,15 +66,19 @@ def run(api: FakeThreads, home: Home) -> Command:
     return run
 
 
+def free_port() -> int:
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port: int = free.getsockname()[1]
+        return port
+
+
 @pytest.fixture(scope="session")
 def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Database]:
     """A real Postgres in its own container and volume, which are removed at the end."""
     home = Home(tmp_path_factory.mktemp("server") / "private")
     home.create()
-    with socket.socket() as free:
-        free.bind(("127.0.0.1", 0))
-        port = free.getsockname()[1]
-    server = Database(home, port, project=f"threads-pipeline-test-{os.getpid()}")
+    server = Database(home, free_port(), project=f"threads-pipeline-test-{os.getpid()}")
     try:
         server.start()
         yield server

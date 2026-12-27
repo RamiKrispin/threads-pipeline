@@ -1,6 +1,6 @@
 # Threads data pipeline: proposal
 
-> Written on December 27, 2026. Steps 1 and 2 are built. Real stats and the token end date are left out, because this repository is public.
+> Written on December 27, 2026. Steps 1 to 3 are built. Real stats and the token end date are left out, because this repository is public.
 
 Build a private, containerized pipeline that records your Threads stats on the dedicated Mac, checks them, and stores the history in a database. It runs on Dagster with Postgres. I recommend building a simple daily recorder first, because a day that is not recorded cannot be recovered.
 

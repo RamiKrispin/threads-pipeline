@@ -1,4 +1,4 @@
-"""The command line: setup, record, status, schedule, load, import-notebooks and database."""
+"""The commands: setup, record, status, schedule, dagster, load, import-notebooks and database."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import logging
 import os
 import sys
 import time
-import traceback
 from collections.abc import Callable
 from datetime import UTC, datetime
 from getpass import getpass
@@ -18,11 +17,12 @@ import httpx
 from pydantic import SecretStr
 from threads_analytics import ThreadsClient, ThreadsError
 
-from . import loader, schedule
+from . import loader, schedule, switch
 from .database import Database, migrate
 from .home import HOME_VARIABLE, Home, SetupError
+from .new_posts import State
 from .notebooks import NOTEBOOK_FOLDER, import_notebooks
-from .recorder import AlreadyRunningError, only_one, record
+from .recorder import AlreadyRunningError, describe, only_one, record
 from .runs import OVERDUE_AFTER, finished_runs, interrupted_runs, is_due, last_slot, missed_days
 
 TOKEN_VARIABLE = "THREADS_API_KEY"  # noqa: S105 - a variable name, not a token
@@ -49,13 +49,15 @@ def main(
             return _setup(home, options, http_transport)
         if options.command == "record":
             return _record(home, options, clock, http_transport, sleep)
-        if options.command == "schedule":
-            return _schedule(home, options.action)
-        if options.command == "status":
-            return _status(home, clock())
         settings = home.settings()
         home.create()
         database = database or Database.of(home, settings)
+        if options.command == "schedule":
+            return _schedule(home, database, options.action)
+        if options.command == "dagster":
+            return _dagster(home, database, options.action, clock, sleep)
+        if options.command == "status":
+            return _status(home, database, clock())
         if options.command == "database":
             return _database(home, database, options.action, clock)
         if options.command == "import-notebooks":
@@ -92,7 +94,11 @@ def _parser() -> argparse.ArgumentParser:
     )
     data = commands.add_parser("database", help="start, stop, check or rebuild the database")
     data.add_argument("action", choices=["start", "stop", "status", "rebuild"])
-    turn = commands.add_parser("schedule", help="turn daily recording on or off")
+    dagster = commands.add_parser(
+        "dagster", help="let Dagster record instead of the macOS schedule, or go back"
+    )
+    dagster.add_argument("action", choices=["on", "off"])
+    turn = commands.add_parser("schedule", help="turn the macOS schedule on or off")
     turn.add_argument("action", choices=["on", "off", "show"])
     return parser
 
@@ -167,17 +173,8 @@ def _record(
     except AlreadyRunningError as err:
         log.warning("%s", err)
         return 1
-    except (SetupError, ThreadsError) as err:
-        # Meta's own message may name the account, so the log gets only the kind of error.
-        detail = str(err) if isinstance(err, SetupError) else "nothing was saved"
-        log.error("Failed: %s, %s", type(err).__name__, detail)
-        return 1
     except Exception as err:
-        # The message of an unexpected error could hold private values, so only the place is kept.
-        place = traceback.extract_tb(err.__traceback__)[-1]
-        log.error(
-            "Failed: %s at %s:%s", type(err).__name__, Path(place.filename).name, place.lineno
-        )
+        log.error("Failed: %s", describe(err))
         return 1
     finally:
         for handler in list(log.handlers):
@@ -197,8 +194,29 @@ def _log(home: Home) -> logging.Logger:
     return log
 
 
-def _schedule(home: Home, action: str) -> int:
+def _dagster(
+    home: Home,
+    database: Database,
+    action: str,
+    clock: Callable[[], datetime],
+    sleep: Callable[[float], None],
+) -> int:
     if action == "on":
+        print("Building and starting the containers. The first time takes a few minutes.")
+        switch.to_dagster(home, database, clock=clock, sleep=sleep, say=print)
+        print("Dagster records now, and the macOS schedule is off.")
+        print(f"See the runs at http://127.0.0.1:{database.web_port}")
+        print("Docker Desktop has to start when you sign in. Turn that on in its settings.")
+    else:
+        switch.to_macos(home, database)
+        print("The macOS schedule records now, and Dagster has stopped. The database still runs.")
+    return 0
+
+
+def _schedule(home: Home, database: Database, action: str) -> int:
+    if action == "on":
+        if database.dagster_is_on():
+            raise SetupError("Dagster records already. To go back, run: dagster off")
         settings = home.settings()
         schedule.turn_on(home, settings)
         print(f"Daily recording is on, at {settings.daily_at:%H:%M}.")
@@ -218,6 +236,8 @@ def _database(home: Home, database: Database, action: str, clock: Callable[[], d
             migrate(connection)
         print(f"The database is running on port {database.port}, only for this computer.")
     elif action == "stop":
+        if database.dagster_is_on():
+            raise SetupError("Dagster needs the database. First run: dagster off")
         database.stop()
         print("The database has stopped. Its data is kept.")
     elif action == "rebuild":
@@ -254,7 +274,7 @@ def _show(report: loader.Report) -> int:
     return 1 if report.problems or report.set_aside else 0
 
 
-def _status(home: Home, now: datetime) -> int:
+def _status(home: Home, database: Database, now: datetime) -> int:
     settings = home.settings()
     runs = list(finished_runs(home.raw))
     complete = [run for run in runs if run.complete]
@@ -265,7 +285,16 @@ def _status(home: Home, now: datetime) -> int:
         return f"{moment.astimezone(settings.zone):%Y-%m-%d %H:%M %Z}"
 
     print(f"Private folder:   {home.root}")
-    print(f"Daily recording:  {'on' if schedule.is_on() else 'off'}, at {settings.daily_at:%H:%M}")
+    recorders = [
+        name
+        for name, on in (
+            ("Dagster", database.dagster_is_on()),
+            ("the macOS schedule", schedule.is_on()),
+        )
+        if on
+    ]
+    print(f"Recorded by:      {' and '.join(recorders) or 'nothing. RECORDING IS OFF'}")
+    print(f"Daily reading at: {settings.daily_at:%H:%M}")
     print(f"Last complete:    {shown(last.started_at) if last else 'none yet'}")
     if last and (end := last.info.get("token_expires_at")):
         ends = datetime.fromisoformat(end)
@@ -278,7 +307,10 @@ def _status(home: Home, now: datetime) -> int:
     missed = missed_days(home.raw, now, settings)
     print(f"Readings:         {len(complete)} complete, {len(runs) - len(complete)} incomplete")
     print(f"Missed days:      {', '.join(map(str, missed)) or 'none'}")
-    if interrupted := interrupted_runs(home.raw):
+    if searched_at := State.load(home).searched_at:
+        print(f"New posts:        last looked for {shown(searched_at)}")
+    interrupted = interrupted_runs(home.raw) + interrupted_runs(home.new_posts, by_day=True)
+    if interrupted:
         print(f"Interrupted:      {len(interrupted)}")
     if overdue:
         print("OVERDUE: there is no complete reading from the last 26 hours.")

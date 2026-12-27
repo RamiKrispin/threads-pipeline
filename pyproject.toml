@@ -18,7 +18,14 @@ threads-pipeline = "threads_pipeline.cli:main"
 threads-analytics = { git = "https://github.com/RamiKrispin/ThreadLens", rev = "6949e28d1cade5584788061ddd25926812d9301f", subdirectory = "sdk" }
 
 [dependency-groups]
+# Only the containers need Dagster. The copy that is installed on the Mac works without it.
+dagster = [
+    "dagster==1.13.35",
+    "dagster-postgres==0.29.35",
+    "dagster-webserver==1.13.35",
+]
 dev = [
+    { include-group = "dagster" },
     "mypy>=1.14",
     "pytest>=8.3",
     "ruff>=0.9",

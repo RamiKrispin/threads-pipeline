@@ -1,8 +1,8 @@
 # Threads pipeline
 
-Records the stats of your own Threads account every day, because Meta keeps no history of them. It uses the [threads-analytics SDK](https://github.com/RamiKrispin/ThreadLens/tree/main/sdk) and only reads.
+Records the stats of your own Threads account every day, and those of new posts more often, because Meta keeps no history of them. It uses the [threads-analytics SDK](https://github.com/RamiKrispin/ThreadLens/tree/main/sdk) and only reads.
 
-Steps 1 and 2 of the [plan](docs/pipeline-proposal.md) are built: a daily recorder that saves raw readings, and a database with KPIs. Dagster comes next. Until then, new readings are loaded with a command.
+Steps 1 to 3 of the [plan](docs/pipeline-proposal.md) are built: a daily recorder that saves raw readings, a database with KPIs, and Dagster, which runs every job. More quality checks, alerts and backups come next.
 
 ## Two folders
 
@@ -29,7 +29,7 @@ Run these commands from this repository. You need [uv](https://docs.astral.sh/uv
    ../threads-pipeline-data/app/bin/threads-pipeline setup
    ```
 
-3. Turn on daily recording:
+3. Turn on daily recording. Dagster can take over from it [later](#dagster):
 
    ```bash
    ../threads-pipeline-data/app/bin/threads-pipeline schedule on
@@ -37,7 +37,7 @@ Run these commands from this repository. You need [uv](https://docs.astral.sh/uv
 
 | Command | What it does |
 |---|---|
-| `status` | Last reading, missed days and the end date of the token |
+| `status` | What records, last reading, missed days and the end date of the token |
 | `record` | Takes a reading now |
 | `schedule off` | Stops daily recording and keeps everything recorded |
 | `setup --new-token` | Replaces the token, once the new one is confirmed to work |
@@ -48,7 +48,9 @@ Run these commands from this repository. You need [uv](https://docs.astral.sh/uv
 - **Posts** of the last 30 days, each with its current stats
 - **Account stats** of each of the last 7 full days, because Meta may revise them
 
-A reading is a folder in `raw/<year>/<month>/`:
+A reading of new posts holds only their stats, with the time each one was planned for and how many planned readings were missed before it.
+
+A reading is a folder in `raw/<year>/<month>/`, or in `new_posts/<year>/<month>/<day>/` for new posts:
 
 | File | Holds |
 |---|---|
@@ -62,13 +64,13 @@ A reading is a folder in `raw/<year>/<month>/`:
 
 ## When it runs
 
-The reading is due at 09:00, which you can change in `settings.toml`. macOS starts the recorder every hour and when you sign in, and it stops at once if the reading of the day exists. A reading missed because the Mac was off or offline is therefore taken as soon as possible. An incomplete reading is repeated up to three times a day.
+The reading is due at 09:00, which you can change in `settings.toml`. With the macOS schedule, macOS starts the recorder every hour and when you sign in, and it stops at once if the reading of the day exists. A reading missed because the Mac was off or offline is therefore taken as soon as possible. An incomplete reading is repeated up to three times a day.
 
-A change of `daily_at` takes effect after `schedule on` is run again.
+A change of `daily_at` takes effect after `schedule on` is run again. Dagster uses it at once.
 
 ## Database and KPIs
 
-You need [Docker Desktop](https://docs.docker.com/desktop/). The recorder works without it.
+You need [Docker Desktop](https://docs.docker.com/desktop/). The macOS schedule works without it.
 
 1. Update the installed copy, then start the database:
 
@@ -86,7 +88,7 @@ You need [Docker Desktop](https://docs.docker.com/desktop/). The recorder works 
    ../threads-pipeline-data/app/bin/threads-pipeline import-notebooks
    ```
 
-3. Load new readings whenever you want to:
+3. Load new readings whenever you want to. Dagster does this by itself:
 
    ```bash
    ../threads-pipeline-data/app/bin/threads-pipeline load
@@ -112,7 +114,7 @@ To connect with another program, use the host `127.0.0.1`, and `threads` as the 
 | `kpis.post_readings` | Post and reading |
 | `kpis.post_comparisons` | Post and KPI, against the median of the 20 posts before it |
 | `kpis.post_growth` | Post and two readings in a row |
-| `kpis.post_milestones` | Post and age, from 1 hour to 7 days. Most ages are missed until step 3 reads new posts more often |
+| `kpis.post_milestones` | Post and age, from 1 hour to 7 days. Needs Dagster, which reads new posts often enough |
 | `kpis.posts_per_week` | Week, for posts that were read |
 | `kpis.account_days` | Day, with rates per 1,000 views and the 7-day average |
 | `kpis.account_weeks` | Metric and full week, against the week before |
@@ -121,12 +123,49 @@ To connect with another program, use the host `127.0.0.1`, and `threads` as the 
 
 The SDK calculates every KPI. The notebooks saved followers and demographics with a day but no time, so those are kept in the `readings` tables and left out of the changes.
 
+## Dagster
+
+Dagster records, loads and calculates by itself. It also reads new posts more often than once a day.
+
+1. In the settings of Docker Desktop, turn on **Start Docker Desktop when you sign in**. Without it, nothing is recorded after a restart.
+2. Update the installed copy, then switch:
+
+   ```bash
+   bash scripts/install.sh
+   ```
+
+   ```bash
+   ../threads-pipeline-data/app/bin/threads-pipeline dagster on
+   ```
+
+3. See the runs at <http://127.0.0.1:55433>. Change the port with `web_port` in `settings.toml`.
+
+`dagster on` leaves the macOS schedule on until Dagster has read Threads, the reading of the day is there and everything is loaded. If that does not happen, nothing is switched. `dagster off` goes back: it turns the macOS schedule on first, then stops Dagster.
+
+| Job | When it runs |
+|---|---|
+| `daily` | When the reading of the day is due. After a failure it tries again an hour later |
+| `new_posts` | When a new post is due, and every 15 minutes to look for new ones |
+| `hourly_kpis` | Every hour |
+| `old_runs` | Every night. It removes Dagster's logs after 30 days, never a reading |
+
+| Age of a post | Read |
+|---|---|
+| First day | Every 15 minutes |
+| To hour 50 | Every 2 hours |
+| To day 7 | Every 6 hours |
+| To day 30 | With the daily reading |
+
+- **After downtime** each post is read once, and the missed readings are counted, never estimated.
+- **After an update** of the installed copy, run `dagster on` again. Also run it when the Mac moves to another time zone.
+- **Private.** The web page answers only on this computer. Only the container that runs the jobs can see the token and the readings. Dagster sends no usage data.
+
 ## Move to another Mac
 
-1. On the old Mac, run `schedule off`.
+1. On the old Mac, run `dagster off` if Dagster is on, then `schedule off`.
 2. Copy the private folder, without its `app` folder, to the new Mac. It contains the token, so use a private way to copy it.
 3. On the new Mac, clone this repository and follow the steps above. `setup` keeps the token and account it finds.
-4. Run `database start` and `load`. The database is built from the readings you copied.
+4. Run `database start` and `load`. The database is built from the readings you copied. Then run `dagster on`.
 
 ## Tests
 
@@ -140,4 +179,10 @@ The tests of the database need Docker Desktop, and use a temporary database that
 
 ```bash
 bash scripts/test_step_2.sh
+```
+
+The tests of Dagster also start its containers, with the simulated account, and remove them:
+
+```bash
+bash scripts/test_step_3.sh
 ```

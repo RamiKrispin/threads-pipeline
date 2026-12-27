@@ -36,6 +36,9 @@ account_days = 7
 
 # The database answers on this port, only on this computer.
 database_port = 55432
+
+# The web page of Dagster answers on this port, only on this computer.
+web_port = 55433
 """
 
 
@@ -52,6 +55,7 @@ class Settings:
     post_days: int
     account_days: int
     database_port: int
+    web_port: int
 
 
 @dataclass(frozen=True)
@@ -94,6 +98,20 @@ class Home:
         return self.root / "raw"
 
     @property
+    def new_posts(self) -> Path:
+        """The more frequent readings of new posts. They never count as a reading of the day."""
+        return self.root / "new_posts"
+
+    @property
+    def new_posts_file(self) -> Path:
+        return self.root / "new_posts.json"
+
+    @property
+    def source(self) -> Path:
+        """The code that install.sh put next to the installed copy, for building the containers."""
+        return self.app / "source"
+
+    @property
     def logs(self) -> Path:
         return self.root / "logs"
 
@@ -112,7 +130,14 @@ class Home:
 
     def create(self) -> None:
         """Create what is missing. Nothing that exists is replaced."""
-        for folder in (self.root, self.token_file.parent, self.raw, self.imports, self.logs):
+        for folder in (
+            self.root,
+            self.token_file.parent,
+            self.raw,
+            self.new_posts,
+            self.imports,
+            self.logs,
+        ):
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.root.chmod(0o700)
         if not self.settings_file.exists():
@@ -148,7 +173,15 @@ class Home:
 
 
 def _read_settings(values: dict[str, object]) -> Settings:
-    known = {"account_id", "daily_at", "time_zone", "post_days", "account_days", "database_port"}
+    known = {
+        "account_id",
+        "daily_at",
+        "time_zone",
+        "post_days",
+        "account_days",
+        "database_port",
+        "web_port",
+    }
     unknown = set(values) - known
     if unknown:
         raise ValueError(f"unknown setting {', '.join(sorted(unknown))}")
@@ -178,6 +211,7 @@ def _read_settings(values: dict[str, object]) -> Settings:
         post_days=number("post_days", 30, 365),
         account_days=number("account_days", 7, 90),
         database_port=number("database_port", 55432, 65535, least=1024),
+        web_port=number("web_port", 55433, 65535, least=1024),
     )
 
 

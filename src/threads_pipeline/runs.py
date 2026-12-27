@@ -16,7 +16,7 @@ import json
 import os
 import secrets
 import sys
-from collections.abc import Iterator
+from collections.abc import Container, Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from importlib.metadata import distribution, version
@@ -44,9 +44,10 @@ class Run:
 class RunWriter:
     """Saves one reading."""
 
-    def __init__(self, raw: Path, started_at: datetime) -> None:
+    def __init__(self, raw: Path, started_at: datetime, *, by_day: bool = False) -> None:
         self.run_id = f"{started_at.astimezone(UTC).strftime(_TIME_FORMAT)}-{secrets.token_hex(3)}"
-        self.final = raw / f"{started_at.astimezone(UTC):%Y/%m}" / self.run_id
+        folder = "%Y/%m/%d" if by_day else "%Y/%m"
+        self.final = raw / started_at.astimezone(UTC).strftime(folder) / self.run_id
         self.partial = self.final.with_name(f"{self.run_id}.partial")
         self.partial.mkdir(mode=0o700, parents=True)
         self._responses = (self.partial / "responses.jsonl").open("x", encoding="utf-8")
@@ -81,10 +82,14 @@ def to_json(value: Any) -> str:
     return json.dumps(value, default=convert, ensure_ascii=False, separators=(",", ":"))
 
 
-def finished_runs(raw: Path, since: datetime | None = None) -> Iterator[Run]:
-    """Finished readings, oldest first."""
-    for folder in sorted(raw.glob("*/*/*"), key=lambda path: path.name):
-        if folder.suffix == ".partial" or not (folder / "run.json").is_file():
+def finished_runs(
+    raw: Path, since: datetime | None = None, *, by_day: bool = False, skip: Container[str] = ()
+) -> Iterator[Run]:
+    """Finished readings, oldest first, without those named in `skip`."""
+    for folder in sorted(raw.glob(_folders(by_day)), key=lambda path: path.name):
+        if folder.suffix == ".partial" or folder.name in skip:
+            continue
+        if not (folder / "run.json").is_file():
             continue
         started_at = _started_at(folder)
         if since is not None and started_at < since:
@@ -93,9 +98,13 @@ def finished_runs(raw: Path, since: datetime | None = None) -> Iterator[Run]:
         yield Run(folder, started_at, info["complete"] is True, info)
 
 
-def interrupted_runs(raw: Path) -> list[Path]:
+def _folders(by_day: bool) -> str:
+    return "*/*/*/*" if by_day else "*/*/*"
+
+
+def interrupted_runs(raw: Path, *, by_day: bool = False) -> list[Path]:
     """Readings that stopped halfway. What they read is still in responses.jsonl."""
-    return sorted(raw.glob("*/*/*.partial"))
+    return sorted(raw.glob(f"{_folders(by_day)}.partial"))
 
 
 def _started_at(folder: Path) -> datetime:
@@ -121,6 +130,10 @@ def is_due(raw: Path, now: datetime, settings: Settings) -> bool:
     since = last_slot(now, settings)
     runs = list(finished_runs(raw, since))
     return not any(run.complete for run in runs) and len(runs) < MAX_ATTEMPTS
+
+
+def has_reading_of_the_day(raw: Path, now: datetime, settings: Settings) -> bool:
+    return any(run.complete for run in finished_runs(raw, last_slot(now, settings)))
 
 
 def missed_days(raw: Path, now: datetime, settings: Settings) -> list[date]:

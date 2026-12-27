@@ -1,4 +1,4 @@
-"""The daily schedule on macOS, until Dagster takes over in step 3.
+"""The daily schedule on macOS, for recording without Docker. Dagster replaces it.
 
 macOS starts the recorder once an hour and when you sign in. The recorder then stops at once,
 without contacting Threads, unless the reading of the day is still missing. That gives the

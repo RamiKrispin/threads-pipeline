@@ -12,7 +12,7 @@ Details for the build that the [proposal](pipeline-proposal.md) does not cover. 
 | Topic | Earlier plans | Now |
 |---|---|---|
 | Database | DuckDB | Postgres |
-| Scheduling | macOS `launchd` or another outside scheduler | Dagster. Step 1 uses a simple daily schedule until then |
+| Scheduling | macOS `launchd` or another outside scheduler | Dagster. The simple daily schedule of step 1 stays as a way back |
 | Reading a post | Every 30 minutes on day one, 95 readings per post | Every 15 minutes on day one, then as in the proposal |
 | Token warning | 7 days before it ends | 14 days before it ends |
 | KPIs | SQL inside the database | Calculated by the SDK |
@@ -39,7 +39,7 @@ The SDK reads, retries, checks the token and calculates KPIs. The pipeline store
 
 ## Storage
 
-These tables were the starting point for sub-step 2.2. The tables as built are in [0001_tables.sql](../src/threads_pipeline/migrations/0001_tables.sql). To change them later, add the next numbered file: a used file never changes. Every key starts with the account ID.
+These tables were the starting point for sub-step 2.2. The tables as built are in [migrations](../src/threads_pipeline/migrations). To change them later, add the next numbered file: a used file never changes. Every key starts with the account ID.
 
 | Table | One row per | Notes |
 |---|---|---|
