@@ -1,4 +1,4 @@
-"""The command line: setup, record, status and schedule."""
+"""The command line: setup, record, status, schedule, load, import-notebooks and database."""
 
 from __future__ import annotations
 
@@ -18,8 +18,10 @@ import httpx
 from pydantic import SecretStr
 from threads_analytics import ThreadsClient, ThreadsError
 
-from . import schedule
+from . import loader, schedule
+from .database import Database, migrate
 from .home import HOME_VARIABLE, Home, SetupError
+from .notebooks import NOTEBOOK_FOLDER, import_notebooks
 from .recorder import AlreadyRunningError, only_one, record
 from .runs import OVERDUE_AFTER, finished_runs, interrupted_runs, is_due, last_slot, missed_days
 
@@ -36,6 +38,7 @@ def main(
     clock: Callable[[], datetime] = utc_now,
     http_transport: httpx.BaseTransport | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    database: Database | None = None,
 ) -> int:
     """Run one command. Returns 0 when all went well."""
     os.umask(0o077)  # everything saved is readable only by you
@@ -48,7 +51,17 @@ def main(
             return _record(home, options, clock, http_transport, sleep)
         if options.command == "schedule":
             return _schedule(home, options.action)
-        return _status(home, clock())
+        if options.command == "status":
+            return _status(home, clock())
+        settings = home.settings()
+        home.create()
+        database = database or Database.of(home, settings)
+        if options.command == "database":
+            return _database(home, database, options.action, clock)
+        if options.command == "import-notebooks":
+            folder = import_notebooks(home, settings, options.folder, clock())
+            print(f"Saved in {folder}" if folder else "These files were imported before.")
+        return _load(home, database, clock)
     except (SetupError, ThreadsError) as err:
         print(err, file=sys.stderr)
         return 1
@@ -70,6 +83,15 @@ def _parser() -> argparse.ArgumentParser:
         "--if-due", action="store_true", help="only when the reading of the day is missing"
     )
     commands.add_parser("status", help="show the last reading and missed days")
+    commands.add_parser("load", help="add new readings to the database and calculate the KPIs")
+    notebooks = commands.add_parser(
+        "import-notebooks", help="save and load the readings of the ThreadLens notebooks"
+    )
+    notebooks.add_argument(
+        "folder", nargs="?", type=Path, default=NOTEBOOK_FOLDER, help=f"default: {NOTEBOOK_FOLDER}"
+    )
+    data = commands.add_parser("database", help="start, stop, check or rebuild the database")
+    data.add_argument("action", choices=["start", "stop", "status", "rebuild"])
     turn = commands.add_parser("schedule", help="turn daily recording on or off")
     turn.add_argument("action", choices=["on", "off", "show"])
     return parser
@@ -187,6 +209,49 @@ def _schedule(home: Home, action: str) -> int:
     else:
         print(schedule.agent(home, home.settings()))
     return 0
+
+
+def _database(home: Home, database: Database, action: str, clock: Callable[[], datetime]) -> int:
+    if action == "start":
+        database.start()
+        with database.connect(write=True) as connection:
+            migrate(connection)
+        print(f"The database is running on port {database.port}, only for this computer.")
+    elif action == "stop":
+        database.stop()
+        print("The database has stopped. Its data is kept.")
+    elif action == "rebuild":
+        with database.connect(write=True) as connection:
+            report = loader.rebuild(connection, home, home.settings().account_id, clock())
+        return _show(report)
+    else:
+        with database.connect() as connection:
+            found = loader.status(connection, home)
+        print(f"Readings:         {found.runs} loaded, {found.not_loaded} not loaded")
+        print(f"Latest:           {found.latest or 'none yet'}")
+        print(f"Posts:            {found.posts}, with {found.post_readings} readings")
+        print(f"Rows set aside:   {found.set_aside}")
+        print(f"KPIs calculated:  {found.refreshed_at or 'not yet'}")
+        return 1 if found.not_loaded else 0
+    return 0
+
+
+def _load(home: Home, database: Database, clock: Callable[[], datetime]) -> int:
+    with database.connect(write=True) as connection:
+        report = loader.load_new(connection, home, home.settings().account_id, clock())
+    return _show(report)
+
+
+def _show(report: loader.Report) -> int:
+    print(
+        f"{report.runs} readings loaded: {report.saved} rows saved, "
+        f"{report.duplicates} already there, {report.set_aside} set aside."
+    )
+    if report.set_aside:
+        print("See the table readings.rows_set_aside for the reasons.")
+    for problem in report.problems:
+        print(f"NOT LOADED {problem}", file=sys.stderr)
+    return 1 if report.problems or report.set_aside else 0
 
 
 def _status(home: Home, now: datetime) -> int:

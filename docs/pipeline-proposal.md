@@ -1,6 +1,6 @@
 # Threads data pipeline: proposal
 
-> Copy of the [original Claude Doc](https://claude.ai/artifact/T9hTXp2N56LGvzwrp8FUne), taken on December 27, 2026. The original is the working version. Real stats, the token end date and the model chosen for each sub-step are left out here.
+> Written on December 27, 2026. Steps 1 and 2 are built. Real stats and the token end date are left out, because this repository is public.
 
 Build a private, containerized pipeline that records your Threads stats on the dedicated Mac, checks them, and stores the history in a database. It runs on Dagster with Postgres. I recommend building a simple daily recorder first, because a day that is not recorded cannot be recovered.
 
@@ -14,8 +14,8 @@ The first three come from what you said on the call; correct any that are wrong.
 
 | Requirement | What it means |
 | --- | --- |
-| Separate and private | Its own private repository. It installs the SDK from ThreadLens at a fixed version |
-| Generic | No account names, tokens or stats in the code. Running it never creates a commit, so it could be made public later |
+| Separate and private | Its own repository, without private data. It installs the SDK from ThreadLens at a fixed version |
+| Generic | No account names, tokens or stats in the code. Running it never creates a commit, so the repository can be public |
 | Portable | Runs in containers on the dedicated Mac. Moving means copying the private folder and restoring a backup |
 | Complete | Records posts, account stats, followers and demographics every day, and reads new posts more often |
 | Checked | Every reading passes data quality checks before it reaches a KPI |
@@ -80,7 +80,7 @@ Finished when the Mac saves a complete reading every day. This starts your histo
 
 | Sub-step | Size | Effort |
 | --- | --- | --- |
-| 1.1 Set up the private repository, settings file and SDK | S | Low |
+| 1.1 Set up the repository, settings file and SDK | S | Low |
 | 1.2 Build the recorder and save raw readings safely | M | High |
 | 1.3 Check the account, format, values and missing posts | M | Medium |
 | 1.4 Run it daily on the Mac, with catch-up after downtime | S | Medium |
@@ -142,9 +142,7 @@ Finished when it has run for seven days without help and can be rebuilt from a b
 
 ## Decisions needed
 
-Step 1 needs only the first two. Already decided: Dagster with Postgres in Docker, and no dbt (December 27, 2026). Dagster’s asset checks cover validation, and the KPI definitions stay in the SDK.
+Already decided: Dagster with Postgres in Docker, and no dbt (December 27, 2026). Dagster’s asset checks cover validation, and the KPI definitions stay in the SDK.
 
-- [ ] What should the private repository be called? Recommended: `threads-pipeline`.
-- [ ] May step 1 start recording before the rest is built? Recommended: yes.
 - [ ] Where should alerts go? Recommended: email, plus an outside heartbeat service for when the Mac is off.
 - [ ] Should post text be stored? Recommended: no, until the dashboard needs it.

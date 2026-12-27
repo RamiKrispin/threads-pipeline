@@ -1,0 +1,28 @@
+# The database. `threads-pipeline database start` runs this file and fills in the variables.
+services:
+  postgres:
+    image: postgres:18.7-trixie
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: threads
+      POSTGRES_DB: threads
+      POSTGRES_PASSWORD_FILE: /run/secrets/database_password
+    secrets:
+      - database_password
+    ports:
+      - "127.0.0.1:${DATABASE_PORT:?}:5432" # only this computer can connect
+    volumes:
+      - database:/var/lib/postgresql
+    healthcheck:
+      # Over the network, because the first start also runs a temporary server without one.
+      test: ["CMD", "pg_isready", "--quiet", "--host=127.0.0.1", "--username=threads"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+volumes:
+  database:
+
+secrets:
+  database_password:
+    file: ${DATABASE_PASSWORD_FILE:?}
