@@ -9,11 +9,13 @@ RUN uv sync --locked --no-dev --group dagster --no-install-project
 COPY src src
 RUN uv sync --locked --no-dev --group dagster --no-editable
 COPY COMMIT /app/COMMIT
+# install.sh makes the files readable only by you, and COPY gives them to root like that.
+RUN chmod -R a+rX /app
 
 FROM python:3.13-slim-trixie
 COPY --from=build /app /app
 COPY docker/dagster.yaml docker/workspace.yaml /dagster/
 # The containers run as you, so that new files in the private folder are yours.
-RUN chmod 1777 /dagster
+RUN chmod a+r /dagster/* && chmod 1777 /dagster
 ENV PATH=/app/bin:$PATH DAGSTER_HOME=/dagster HOME=/tmp PYTHONUNBUFFERED=1
 ENTRYPOINT ["python", "-m", "threads_pipeline.container"]
