@@ -1,6 +1,6 @@
 # Threads data pipeline: proposal
 
-> Written on December 27, 2026. Steps 1 to 4 are built. Renewing a real token and the destination of the alerts are still open. Real stats and the token end date are left out, because this repository is public.
+> Written on December 27, 2026. Steps 1 to 4 are built. Renewing a real token is still to be tested. Real stats and the token end date are left out, because this repository is public.
 
 Build a private, containerized pipeline that records your Threads stats on the dedicated Mac, checks them, and stores the history in a database. It runs on Dagster with Postgres. I recommend building a simple daily recorder first, because a day that is not recorded cannot be recovered.
 
@@ -144,5 +144,6 @@ Finished when it has run for seven days without help and can be rebuilt from a b
 
 Already decided: Dagster with Postgres in Docker, and no dbt (December 27, 2026). Dagster’s asset checks cover validation, and the KPI definitions stay in the SDK.
 
-- [ ] Where should alerts go? Recommended: email, plus an outside heartbeat service for when the Mac is off.
+- [x] Where should alerts go? Telegram (December 27, 2026).
+- [ ] Should an outside heartbeat service report a Mac that is off? Recommended: yes.
 - [ ] Should post text be stored? Recommended: no, until the dashboard needs it.

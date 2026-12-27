@@ -1,9 +1,9 @@
 """Tells you about problems: once when one starts, once a day while it lasts, and when it ends.
 
 - Every problem is written to `logs/alerts.log`, and `status` shows those that are open.
-- With `alert_email` in the settings, they are also sent by email.
+- With `telegram_chat` or `alert_email` in the settings, they are also sent there.
 - With `heartbeat_url`, an outside service is asked every hour while all is well. It alerts you
-  when that stops: the Mac is off, Docker has stopped, or a problem could not be sent by email.
+  when that stops: the Mac is off, Docker has stopped, or a problem could not be sent.
 
 No message contains a stat, the token or the name of the account.
 """
@@ -11,6 +11,7 @@ No message contains a stat, the token or the name of the account.
 from __future__ import annotations
 
 import json
+import re
 import smtplib
 import ssl
 from collections.abc import Iterable
@@ -21,6 +22,7 @@ from typing import Any
 
 import certifi
 import httpx
+from pydantic import SecretStr
 
 from .home import Home, Settings, SetupError, write_safely
 from .runs import to_json
@@ -71,7 +73,13 @@ def _moment(saved: str | None) -> datetime | None:
     return datetime.fromisoformat(saved) if saved else None
 
 
-def report(home: Home, settings: Settings, findings: Iterable[Finding], now: datetime) -> bool:
+def report(
+    home: Home,
+    settings: Settings,
+    findings: Iterable[Finding],
+    now: datetime,
+    http_transport: httpx.BaseTransport | None = None,
+) -> bool:
     """Send what is new. True when no open problem is still untold."""
     problems = load(home)
     for finding in findings:
@@ -96,12 +104,13 @@ def report(home: Home, settings: Settings, findings: Iterable[Finding], now: dat
 
     is_open = {check: p for check, p in problems.items() if not p.ended_at}
     over = [check for check, p in problems.items() if p.ended_at]
-    if settings.alert_email and (over or any(map(is_due, is_open.values()))):
-        try:
-            send_mail(home, settings, _subject(is_open), _body(settings, is_open, over))
-        except (OSError, smtplib.SMTPException, SetupError) as err:
-            _log(home, now, f"The email could not be sent: {type(err).__name__}")
-        else:
+    if over or any(map(is_due, is_open.values())):
+        subject, body = _subject(is_open), _body(settings, is_open, over)
+        results = send(home, settings, subject, body, http_transport)
+        for destination, error in results.items():
+            if error:
+                _log(home, now, f"Not sent by {destination}: {error}")
+        if None in results.values():  # one of them is enough
             for problem in is_open.values():
                 problem.sent_at = now
             for check in over:
@@ -128,6 +137,91 @@ def _body(settings: Settings, is_open: dict[str, Problem], over: list[str]) -> s
         lines += ["", f"Over: {', '.join(check.replace('_', ' ') for check in over)}"]
     lines += ["", f"The runs, on the Mac: http://127.0.0.1:{settings.web_port}"]
     return "\n".join(lines).strip() + "\n"
+
+
+def send(
+    home: Home,
+    settings: Settings,
+    subject: str,
+    body: str,
+    http_transport: httpx.BaseTransport | None = None,
+) -> dict[str, str | None]:
+    """Send a message to every destination that was chosen. Each has None, or what went wrong."""
+    results: dict[str, str | None] = {}
+    if settings.telegram_chat:
+        try:
+            token = home.secret(home.telegram_token_file)
+            message = {"chat_id": settings.telegram_chat, "text": f"{subject}\n\n{body}"}
+            ask_telegram(token, "sendMessage", message, http_transport)
+            results["Telegram"] = None
+        except (httpx.HTTPError, TelegramError, SetupError) as err:
+            results["Telegram"] = _reason(err)
+    if settings.alert_email:
+        try:
+            send_mail(home, settings, subject, body)
+            results["email"] = None
+        except (OSError, smtplib.SMTPException, SetupError) as err:
+            results["email"] = _reason(err)
+    return results
+
+
+def _reason(err: Exception) -> str:
+    """Other messages could contain an address or a token."""
+    return str(err) if isinstance(err, TelegramError) else type(err).__name__
+
+
+class TelegramError(Exception):
+    """Telegram refused a request. The message holds only the number of the error."""
+
+
+class _TelegramTransport(httpx.BaseTransport):
+    """Adds the token below httpx's own logging and errors, because it is part of the address."""
+
+    def __init__(self, token: SecretStr, inner: httpx.BaseTransport | None) -> None:
+        self._token = token
+        self._inner = inner if inner is not None else httpx.HTTPTransport()
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        path = f"/bot{self._token.get_secret_value()}{request.url.path}"
+        url = request.url.copy_with(path=path)
+        content = request.read()
+        return self._inner.handle_request(
+            httpx.Request(request.method, url, headers=request.headers, content=content)
+        )
+
+    def close(self) -> None:
+        self._inner.close()
+
+
+def ask_telegram(
+    token: SecretStr,
+    method: str,
+    values: dict[str, Any],
+    http_transport: httpx.BaseTransport | None = None,
+) -> Any:
+    """Use one method of the Telegram Bot API, and return its result."""
+    if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token.get_secret_value()):
+        raise TelegramError("the token of the bot does not look like 123456:ABC")
+    with httpx.Client(transport=_TelegramTransport(token, http_transport), timeout=20) as client:
+        response = client.post(f"https://api.telegram.org/{method}", json=values)
+    try:
+        answer = response.json()
+    except ValueError:
+        answer = {}
+    if not response.is_success or answer.get("ok") is not True:
+        raise TelegramError(f"Telegram answered with error {response.status_code}")
+    return answer.get("result")
+
+
+def find_chat(
+    token: SecretStr, http_transport: httpx.BaseTransport | None = None
+) -> tuple[str, str] | None:
+    """The number and name of the person who last wrote to the bot."""
+    for update in reversed(ask_telegram(token, "getUpdates", {}, http_transport)):
+        chat = update.get("message", {}).get("chat", {})
+        if chat.get("type") == "private":
+            return str(chat["id"]), str(chat.get("first_name") or chat["id"])
+    return None
 
 
 def send_mail(home: Home, settings: Settings, subject: str, body: str) -> None:

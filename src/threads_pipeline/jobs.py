@@ -243,8 +243,8 @@ def health_checks(
             sleep=pipeline.sleep,
         )
         important = [finding for finding in found if checks.CHECKS[finding.check].alert]
-        if not alerts.report(home, settings, important, pipeline.clock()):
-            context.log.warning("There are problems that were not sent by email.")
+        if not alerts.report(home, settings, important, pipeline.clock(), pipeline.http_transport):
+            context.log.warning("There are problems that were not sent.")
         elif settings.heartbeat_url and not alerts.send_heartbeat(
             settings, pipeline.http_transport
         ):

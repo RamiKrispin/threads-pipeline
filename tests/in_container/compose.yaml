@@ -8,5 +8,6 @@ services:
       - "graph.threads.net:127.0.0.1"
       - "heartbeat.example:127.0.0.1"
       - "smtp.gmail.com:127.0.0.1"
+      - "api.telegram.org:127.0.0.1"
     volumes:
       - ${TESTS_FOLDER:?}:/tests:ro
