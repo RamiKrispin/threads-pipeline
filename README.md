@@ -186,18 +186,26 @@ Some values are kept and only flagged, in the view `readings.flags`, without an 
 - **Unusual day:** the views are more than 10 times the median of the 28 days before, or less than a tenth of it.
 - **Unusual change:** the followers changed by more than a fifth between two readings, and by at least 50.
 
-**Where alerts go.** Without a destination they are only in `logs/alerts.log` and in `status`. To choose one or both of these, and then try them:
+**Where alerts go.** Without a destination they are only in `logs/alerts.log` and in `status`. You can choose Telegram, email or both. One message is sent when a problem starts, one a day while it lasts, and one when it is over.
 
-```bash
-../threads-pipeline-data/app/bin/threads-pipeline alerts setup
-```
+To use Telegram, on your phone or computer:
 
-```bash
-../threads-pipeline-data/app/bin/threads-pipeline alerts test
-```
+1. In Telegram, open [@BotFather](https://t.me/BotFather), send `/newbot` and answer its two questions. It gives you a token, which is a password for your bot.
+2. Run the setup and paste the token. It stays hidden. The setup then asks you to send your bot a message, so that it finds your chat:
 
-- **Email:** one when a problem starts, one a day while it lasts, and one when it is over. Gmail needs an [app password](https://support.google.com/accounts/answer/185833). For a server with STARTTLS, set `mail_port = 587`.
-- **Heartbeat service:** the only way to hear about a Mac that is off. Every hour its address is asked, while all is well. Set the service to alert you after a few hours of silence. The heartbeat also stops when a problem could not be sent by email.
+   ```bash
+   ../threads-pipeline-data/app/bin/threads-pipeline alerts setup
+   ```
+
+3. Send a test:
+
+   ```bash
+   ../threads-pipeline-data/app/bin/threads-pipeline alerts test
+   ```
+
+- **After an update,** run `dagster on` before `alerts setup`. Older containers don't know new settings.
+- **Email:** Gmail needs an [app password](https://support.google.com/accounts/answer/185833). For a server with STARTTLS, set `mail_port = 587`.
+- **Heartbeat service:** the only way to hear about a Mac that is off. Every hour its address is asked, while all is well. Set the service to alert you after a few hours of silence. The heartbeat also stops when a problem could not be sent.
 
 No alert contains a stat, the token or the account name.
 

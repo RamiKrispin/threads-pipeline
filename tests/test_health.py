@@ -8,14 +8,14 @@ from typing import Any
 
 import pytest
 from conftest import Command, Dagster, Mail, saved
-from fake_threads import TOKEN, FakeThreads, error
+from fake_threads import BOT, CHAT, TOKEN, FakeThreads, error
 from test_database import POST, change
 
 from threads_pipeline import alerts, jobs
 from threads_pipeline.alerts import Finding
 from threads_pipeline.database import Database
 from threads_pipeline.health import CHECKS, examine
-from threads_pipeline.home import Home, SetupError
+from threads_pipeline.home import Home, SetupError, write_safely
 
 
 @pytest.fixture
@@ -275,23 +275,107 @@ def test_without_email_the_heartbeat_stops_instead(
     assert mail.sent == []
 
 
-def test_choosing_where_alerts_go(
-    run: Command, home: Home, api: FakeThreads, mail: Mail, monkeypatch: pytest.MonkeyPatch
+Answers = Callable[..., None]
+
+
+@pytest.fixture
+def answers(monkeypatch: pytest.MonkeyPatch) -> Answers:
+    """What is typed, first at the questions and then at the hidden ones."""
+
+    def answers(shown: list[str], hidden: list[str]) -> None:
+        typed, secret = iter(shown), iter(hidden)
+        monkeypatch.setattr("builtins.input", lambda _: next(typed))
+        monkeypatch.setattr("threads_pipeline.cli.getpass", lambda _: next(secret))
+
+    return answers
+
+
+def test_choosing_email_and_a_heartbeat(
+    run: Command, home: Home, api: FakeThreads, mail: Mail, answers: Answers
 ) -> None:
     text = home.settings_file.read_text()
     old = text[: text.index("# `threads-pipeline alerts")]  # a file from before step 4
     home.settings_file.write_text(old)
     assert run("alerts", "test") == 1
-    answers = iter(["me@example.com", "", "https://heartbeat.example/example"])
-    monkeypatch.setattr("builtins.input", lambda _: next(answers))
-    monkeypatch.setattr("threads_pipeline.cli.getpass", lambda _: "mail-password")
+    answers(["me@example.com", "", "https://heartbeat.example/example"], ["", "mail-password"])
     assert run("alerts", "setup") == 0
     assert home.settings_file.read_text().startswith(old.rstrip())
     assert home.mail_password_file.stat().st_mode & 0o777 == 0o600
     assert run("alerts", "test") == 0
     assert len(mail.sent) == len(api.heartbeats) == 1
+    assert api.telegrams == []
     mail.down = True
     assert run("alerts", "test") == 1
+
+
+def test_choosing_telegram(
+    run: Command,
+    home: Home,
+    api: FakeThreads,
+    answers: Answers,
+    capfd: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level("DEBUG")
+    answers(["", "y", "", ""], [BOT])
+    assert run("alerts", "setup") == 0
+    assert home.settings().telegram_chat == CHAT
+    assert home.telegram_token_file.stat().st_mode & 0o777 == 0o600
+    assert run("alerts", "test") == 0
+    assert api.telegrams == ["Threads pipeline: test\n\nAlerts arrive here.\n"]
+    api.telegram_down = True
+    assert run("alerts", "test") == 1
+    shown = "".join(capfd.readouterr()) + caplog.text + home.settings_file.read_text()
+    assert "api.telegram.org" in shown  # httpx logged the address, but without the token
+    assert BOT not in shown
+    assert BOT.split(":")[1] not in shown
+    answers(["", ""], ["-"])
+    assert run("alerts", "setup") == 0
+    assert home.settings().telegram_chat == ""
+    assert not home.telegram_token_file.exists()
+
+
+@pytest.mark.parametrize("problem", ["wrong token", "no token", "no message", "not me", "offline"])
+def test_a_telegram_setup_that_fails_changes_nothing(
+    problem: str, run: Command, home: Home, api: FakeThreads, answers: Answers
+) -> None:
+    before = home.settings_file.read_text()
+    bot = {"wrong token": "1:wrong", "no token": "hello/there"}.get(problem, BOT)
+    api.wrote_to_bot = problem != "no message"
+    api.telegram_down = problem == "offline"
+    answers(["", "n"], [bot])
+    assert run("alerts", "setup") == 1
+    assert home.settings_file.read_text() == before
+    assert not home.telegram_token_file.exists()
+
+
+def test_a_problem_is_sent_by_telegram(healthy: Dagster, home: Home, api: FakeThreads) -> None:
+    home.change_settings(telegram_chat=CHAT)
+    write_safely(home.telegram_token_file, BOT)
+    api.tokens, api.telegram_down = set(), True
+    healthy.run("health")
+    assert api.telegrams == []
+    log = (home.logs / "alerts.log").read_text()
+    assert "Not sent by Telegram: ConnectError" in log
+    api.telegram_down = False
+    healthy.run("health")  # it is tried again
+    healthy.run("health")  # but not repeated
+    [text] = api.telegrams
+    assert text.startswith("Threads pipeline: 1 problem\n\n- Threads rejects the token")
+    assert TOKEN[:12] not in text
+    api.tokens = {TOKEN}
+    healthy.run("health")
+    assert "all is well again" in api.telegrams[-1]
+
+
+def test_one_of_two_destinations_is_enough(home: Home, mail: Mail, api: FakeThreads) -> None:
+    home.change_settings(telegram_chat=CHAT)
+    write_safely(home.telegram_token_file, BOT)
+    mail.down = True
+    problem = [Finding("backup", False, "No backup.")]
+    assert alerts.report(home, home.settings(), problem, api.now, api.http)
+    assert len(api.telegrams) == 1
+    assert mail.sent == []
 
 
 @pytest.mark.parametrize(

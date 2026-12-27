@@ -10,12 +10,12 @@ from datetime import timedelta
 
 import pytest
 from conftest import Command, Dagster, Mail, saved, wait_until
-from fake_threads import HEARTBEAT_HOST, TOKEN, USERNAME, FakeThreads
+from fake_threads import BOT, CHAT, HEARTBEAT_HOST, TOKEN, USERNAME, FakeThreads
 
 from threads_pipeline import alerts, backups, jobs
 from threads_pipeline.container import PASSWORD_FILE
 from threads_pipeline.database import Database, migrate
-from threads_pipeline.home import Home
+from threads_pipeline.home import Home, write_safely
 from threads_pipeline.runs import finished_runs, interrupted_runs
 
 EVERYTHING = ("daily", "new_posts", "hourly_kpis", "nightly_backup")
@@ -138,8 +138,11 @@ def test_failures_in_real_containers(containers: Database) -> None:
     """A power cut during a reading, an expired token and a broken network, without help."""
     home = containers.home
     home.change_settings(
-        alert_email="me@example.com", heartbeat_url=f"https://{HEARTBEAT_HOST}/example"
+        telegram_chat=CHAT,
+        alert_email="me@example.com",
+        heartbeat_url=f"https://{HEARTBEAT_HOST}/example",
     )
+    write_safely(home.telegram_token_file, BOT)
     home.mail_password_file.touch(0o600)
     home.mail_password_file.write_text("mail-password")
     simulation, sent = home.root / "simulation", home.root / "sent"
@@ -178,6 +181,7 @@ def test_failures_in_real_containers(containers: Database) -> None:
     run("health")
     assert open_problems(home) == {"token"}
     assert "mail: Threads pipeline: 1 problem: - Threads rejects the token" in sent.read_text()
+    assert "telegram: Threads pipeline: 1 problem\n\n- Threads rejects" in sent.read_text()
 
     simulation.write_text("no network")
     known = sent.read_text()

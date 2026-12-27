@@ -1,5 +1,5 @@
 """Python runs this at every start in the container of the tests. It replaces the connections to
-Threads, the mail server and the heartbeat service, so nothing leaves the computer.
+Threads, Telegram, the mail server and the heartbeat service, so nothing leaves the computer.
 
 The file `simulation` in the private folder says what goes wrong: `no network`, `expired` or
 `slow`. What would be sent is added to the file `sent`.
@@ -15,7 +15,7 @@ from typing import Any
 import httpx
 
 sys.path.insert(0, "/tests")
-from fake_threads import HEARTBEAT_HOST, FakeThreads
+from fake_threads import HEARTBEAT_HOST, TELEGRAM_HOST, FakeThreads
 
 DATA = Path("/data")
 
@@ -40,6 +40,12 @@ def simulated(*_: object, **__: object) -> httpx.MockTransport:
         if request.url.host == HEARTBEAT_HOST:
             sent("heartbeat")
             return httpx.Response(200)
+        if request.url.host == TELEGRAM_HOST:
+            answer = api.handle(request)
+            for text in api.telegrams:
+                sent(f"telegram: {text}")
+            api.telegrams = []
+            return answer
         api.tokens = set() if problem() == "expired" else api.tokens
         api.token_issued, api.token_ends = api.now.replace(year=2020), api.now.replace(year=2099)
         if problem() == "slow" and request.url.path.endswith("/insights"):

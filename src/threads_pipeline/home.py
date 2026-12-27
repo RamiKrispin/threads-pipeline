@@ -41,8 +41,12 @@ database_port = 55432
 # The web page of Dagster answers on this port, only on this computer.
 web_port = 55433
 
-# `threads-pipeline alerts setup` fills in the next five.
-# Where alerts go. Empty means no email: they are only in logs/alerts.log and in `status`.
+# `threads-pipeline alerts setup` fills in the next six. Without Telegram and email, alerts are
+# only in logs/alerts.log and in `status`.
+# The number of your Telegram chat with your own bot. The bot's token is in secrets/telegram_token.
+telegram_chat = ""
+
+# Alerts by email. Empty means none.
 alert_email = ""
 
 # The mail server that sends them, and the user that signs in to it. Empty means alert_email.
@@ -74,6 +78,7 @@ class Settings:
     account_days: int
     database_port: int
     web_port: int
+    telegram_chat: str = ""
     alert_email: str = ""
     mail_server: str = "smtp.gmail.com"
     mail_port: int = 465
@@ -131,6 +136,10 @@ class Home:
     def token_state_file(self) -> Path:
         """What is known about the token, without the token."""
         return self.root / "token.json"
+
+    @property
+    def telegram_token_file(self) -> Path:
+        return self.root / "secrets" / "telegram_token"
 
     @property
     def mail_password_file(self) -> Path:
@@ -252,6 +261,7 @@ def _read_settings(values: dict[str, object]) -> Settings:
         "account_days",
         "database_port",
         "web_port",
+        "telegram_chat",
         "alert_email",
         "mail_server",
         "mail_port",
@@ -282,6 +292,9 @@ def _read_settings(values: dict[str, object]) -> Settings:
         raise ValueError('daily_at must look like "09:00"')
     zone = text("time_zone", "")
     alert_email, heartbeat_url = text("alert_email", ""), text("heartbeat_url", "")
+    telegram_chat = text("telegram_chat", "")
+    if not re.fullmatch(r"-?[0-9]*", telegram_chat):
+        raise ValueError("telegram_chat must be the number of a chat")
     if alert_email and not re.fullmatch(r"[^@\s,;<>]+@[^@\s,;<>]+", alert_email):
         raise ValueError("alert_email must be one email address")
     if heartbeat_url and not re.fullmatch(r"https://[^/\s]+/\S*", heartbeat_url):
@@ -297,6 +310,7 @@ def _read_settings(values: dict[str, object]) -> Settings:
         account_days=number("account_days", 7, 90),
         database_port=number("database_port", 55432, 65535, least=1024),
         web_port=number("web_port", 55433, 65535, least=1024),
+        telegram_chat=telegram_chat,
         alert_email=alert_email,
         mail_server=text("mail_server", "smtp.gmail.com"),
         mail_port=number("mail_port", 465, 65535),

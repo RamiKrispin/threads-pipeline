@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode
@@ -13,6 +14,9 @@ USERNAME = "example_author"
 TOKEN = "THfake/made+up=token&1234567890"
 """Includes characters that change when they are put in a URL."""
 HEARTBEAT_HOST = "heartbeat.example"
+TELEGRAM_HOST = "api.telegram.org"
+BOT = "123456:made-up_BOT-token"
+CHAT = "4242"
 START = datetime(2026, 3, 1, 15, 30, tzinfo=UTC)
 
 
@@ -44,6 +48,10 @@ class FakeThreads:
         self.renewed: str | None = "THfake/renewed+token&0987654321"
         """What a renewal gives. None makes Threads refuse it."""
         self.heartbeats: list[datetime] = []
+        self.telegrams: list[str] = []
+        """The messages that arrived in the chat with the bot."""
+        self.telegram_down = False
+        self.wrote_to_bot = True
 
     @property
     def http(self) -> httpx.MockTransport:
@@ -77,6 +85,8 @@ class FakeThreads:
             assert not request.url.query and not request.content  # it says nothing but "I ran"
             self.heartbeats.append(self.now)
             return httpx.Response(200)
+        if request.url.host == TELEGRAM_HOST:
+            return self._telegram(request)
         self.requests.append(request)
         assert request.url.host == "graph.threads.com"
         if self.fail_after is not None and len(self.requests) > self.fail_after:
@@ -111,6 +121,22 @@ class FakeThreads:
         if path.endswith("/threads_insights"):
             return self._account(params)
         return self._post(path.split("/")[-2], params)
+
+    def _telegram(self, request: httpx.Request) -> httpx.Response:
+        if self.telegram_down or self.fail_after is not None:
+            raise httpx.ConnectError("no network")
+        _, bot, method = request.url.path.split("/")
+        if bot != f"bot{BOT}":
+            return httpx.Response(401, json={"ok": False, "description": "Unauthorized"})
+        if method == "getUpdates":
+            chat = {"id": int(CHAT), "type": "private", "first_name": "Example"}
+            group = {"id": -5, "type": "group"}
+            updates = [{"message": {"chat": chat}}, {"message": {"chat": group}}, {"poll": {}}]
+            return httpx.Response(200, json={"ok": True, "result": updates * self.wrote_to_bot})
+        values = json.loads(request.content)
+        assert method == "sendMessage" and values["chat_id"] == CHAT
+        self.telegrams.append(values["text"])
+        return httpx.Response(200, json={"ok": True, "result": {}})
 
     def _list(self, params: httpx.QueryParams) -> httpx.Response:
         since, start = float(params["since"]), int(params.get("after", "0"))

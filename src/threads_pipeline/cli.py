@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import logging
 import os
-import smtplib
 import sys
 import time
 from collections.abc import Callable
@@ -252,38 +251,68 @@ def _token(tokens: Tokens, action: str) -> int:
 
 
 def _alerts(home: Home, action: str, http_transport: httpx.BaseTransport | None) -> int:
-    settings = home.settings()
     if action == "setup":
-        print("Press Enter to keep what is there, or type a minus sign to remove it.")
-        chosen = {}
-        for name, question, now in (
-            ("alert_email", "Send alerts to this email address", settings.alert_email),
-            ("mail_server", "Mail server that sends them", settings.mail_server),
-            ("heartbeat_url", "Address of the heartbeat service", settings.heartbeat_url),
-        ):
-            answer = input(f"{question} [{now or 'none'}]: ").strip()
-            chosen[name] = "" if answer == "-" else answer or now
-        home.change_settings(**chosen)
-        settings = home.settings()
-        if settings.alert_email and (password := getpass("Mail password (it stays hidden): ")):
-            write_safely(home.mail_password_file, password.strip())
-        print("Saved. To try it, run: threads-pipeline alerts test")
-        return 0
-    if not settings.alert_email and not settings.heartbeat_url:
+        return _alerts_setup(home, http_transport)
+    settings = home.settings()
+    if not (settings.telegram_chat or settings.alert_email or settings.heartbeat_url):
         raise SetupError("Alerts go nowhere yet. Run: threads-pipeline alerts setup")
-    worked = True
-    if settings.alert_email:
-        try:
-            alerts.send_mail(home, settings, "Threads pipeline: test", "Alerts arrive here.\n")
-            print("The email was sent.")
-        except (OSError, smtplib.SMTPException) as err:
-            print(f"The email could not be sent: {type(err).__name__}", file=sys.stderr)
-            worked = False
+    results = alerts.send(
+        home, settings, "Threads pipeline: test", "Alerts arrive here.\n", http_transport
+    )
     if settings.heartbeat_url:
         answered = alerts.send_heartbeat(settings, http_transport)
-        print("The heartbeat service answered." if answered else "The heartbeat did not arrive.")
-        worked &= answered
-    return 0 if worked else 1
+        results["heartbeat"] = None if answered else "the service did not answer"
+    for destination, error in results.items():
+        if error:
+            print(f"Not sent by {destination}: {error}", file=sys.stderr)
+        else:
+            print(f"Sent by {destination}.")
+    return 1 if any(results.values()) else 0
+
+
+def _alerts_setup(home: Home, http_transport: httpx.BaseTransport | None) -> int:
+    settings = home.settings()
+
+    def ask(question: str, now: str) -> str:
+        answer = input(f"{question} [{now or 'none'}]: ").strip()
+        return "" if answer == "-" else answer or now
+
+    print("Press Enter to keep what is there, or type a minus sign to remove it.")
+    chat = settings.telegram_chat
+    text = getpass("Token of your Telegram bot (it stays hidden): ").strip()
+    if text == "-":
+        chat = ""
+    elif text:
+        token = SecretStr(text)
+        input("In Telegram, open your bot, send it any message, and then press Enter here: ")
+        try:
+            found = alerts.find_chat(token, http_transport)
+        except httpx.HTTPError as err:
+            raise SetupError(f"Telegram can't be reached: {type(err).__name__}") from None
+        except alerts.TelegramError as err:
+            raise SetupError(f"Nothing was changed: {err}") from None
+        if found is None:
+            raise SetupError("Nothing was changed: your bot has no new message. Try again.")
+        chat, name = found
+        if input(f"Send alerts to {name}? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("Nothing was changed.")
+            return 1
+        write_safely(home.telegram_token_file, text)
+    email = ask("Send alerts to this email address", settings.alert_email)
+    server = ask("Mail server that sends them", settings.mail_server) if email else ""
+    heartbeat = ask("Address of the heartbeat service", settings.heartbeat_url)
+    home.change_settings(
+        telegram_chat=chat,
+        alert_email=email,
+        mail_server=server or settings.mail_server,
+        heartbeat_url=heartbeat,
+    )
+    if not chat:
+        home.telegram_token_file.unlink(missing_ok=True)
+    if email and (password := getpass("Mail password (it stays hidden): ")):
+        write_safely(home.mail_password_file, password.strip())
+    print("Saved. To try it, run: threads-pipeline alerts test")
+    return 0
 
 
 def _database(
@@ -385,6 +414,12 @@ def _status(home: Home, database: Database, now: datetime) -> int:
     interrupted = interrupted_runs(home.raw) + interrupted_runs(home.new_posts, by_day=True)
     if interrupted:
         print(f"Interrupted:      {len(interrupted)}")
+    chosen = {
+        "Telegram": settings.telegram_chat,
+        "email": settings.alert_email,
+        "the heartbeat service": settings.heartbeat_url,
+    }
+    print(f"Alerts go to:     {', '.join(n for n, on in chosen.items() if on) or 'nowhere yet'}")
     saved = backups.all_backups(home)
     print(f"Last backup:      {shown(backups.taken_at(saved[-1])) if saved else 'none yet'}")
     if overdue:
