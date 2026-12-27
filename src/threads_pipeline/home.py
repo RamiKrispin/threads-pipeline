@@ -33,6 +33,9 @@ post_days = 30
 
 # Account stats are read again for this many past days, because Meta may revise them.
 account_days = 7
+
+# The database answers on this port, only on this computer.
+database_port = 55432
 """
 
 
@@ -48,6 +51,7 @@ class Settings:
     """None means the time zone of the computer."""
     post_days: int
     account_days: int
+    database_port: int
 
 
 @dataclass(frozen=True)
@@ -94,12 +98,21 @@ class Home:
         return self.root / "logs"
 
     @property
+    def imports(self) -> Path:
+        """Readings that did not come from the recorder."""
+        return self.root / "imports"
+
+    @property
+    def database_password_file(self) -> Path:
+        return self.root / "secrets" / "database_password"
+
+    @property
     def lock_file(self) -> Path:
         return self.root / "recorder.lock"
 
     def create(self) -> None:
         """Create what is missing. Nothing that exists is replaced."""
-        for folder in (self.root, self.token_file.parent, self.raw, self.logs):
+        for folder in (self.root, self.token_file.parent, self.raw, self.imports, self.logs):
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.root.chmod(0o700)
         if not self.settings_file.exists():
@@ -135,7 +148,8 @@ class Home:
 
 
 def _read_settings(values: dict[str, object]) -> Settings:
-    unknown = set(values) - {"account_id", "daily_at", "time_zone", "post_days", "account_days"}
+    known = {"account_id", "daily_at", "time_zone", "post_days", "account_days", "database_port"}
+    unknown = set(values) - known
     if unknown:
         raise ValueError(f"unknown setting {', '.join(sorted(unknown))}")
 
@@ -145,10 +159,10 @@ def _read_settings(values: dict[str, object]) -> Settings:
             raise ValueError(f"{name} must be text in quotes")
         return value
 
-    def days(name: str, default: int, most: int) -> int:
+    def number(name: str, default: int, most: int, least: int = 1) -> int:
         value = values.get(name, default)
-        if type(value) is not int or not 1 <= value <= most:
-            raise ValueError(f"{name} must be a whole number from 1 to {most}")
+        if type(value) is not int or not least <= value <= most:
+            raise ValueError(f"{name} must be a whole number from {least} to {most}")
         return value
 
     account_id, daily_at = text("account_id", ""), text("daily_at", "09:00")
@@ -161,8 +175,9 @@ def _read_settings(values: dict[str, object]) -> Settings:
         account_id=account_id,
         daily_at=time.fromisoformat(daily_at),
         zone=ZoneInfo(zone) if zone else None,
-        post_days=days("post_days", 30, 365),
-        account_days=days("account_days", 7, 90),
+        post_days=number("post_days", 30, 365),
+        account_days=number("account_days", 7, 90),
+        database_port=number("database_port", 55432, 65535, least=1024),
     )
 
 

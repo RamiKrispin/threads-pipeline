@@ -15,9 +15,11 @@ import hashlib
 import json
 import os
 import secrets
+import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
+from importlib.metadata import distribution, version
 from pathlib import Path
 from typing import Any
 
@@ -50,18 +52,18 @@ class RunWriter:
         self._responses = (self.partial / "responses.jsonl").open("x", encoding="utf-8")
 
     def add_response(self, response: dict[str, Any]) -> None:
-        self._responses.write(_to_json(response) + "\n")
+        self._responses.write(to_json(response) + "\n")
         self._responses.flush()
         os.fsync(self._responses.fileno())
 
     def finish(self, readings: dict[str, Any], info: dict[str, Any]) -> Path:
         self.close()
-        write_safely(self.partial / "readings.json", _to_json(readings))
+        write_safely(self.partial / "readings.json", to_json(readings))
         checksums = {
             name: hashlib.sha256((self.partial / name).read_bytes()).hexdigest()
             for name in ("responses.jsonl", "readings.json")
         }
-        write_safely(self.partial / "run.json", _to_json({**info, "sha256": checksums}))
+        write_safely(self.partial / "run.json", to_json({**info, "sha256": checksums}))
         self.partial.rename(self.final)
         sync_folder(self.final.parent)
         return self.final
@@ -70,7 +72,7 @@ class RunWriter:
         self._responses.close()
 
 
-def _to_json(value: Any) -> str:
+def to_json(value: Any) -> str:
     def convert(item: Any) -> str:
         if isinstance(item, datetime | date):
             return item.isoformat()
@@ -138,3 +140,15 @@ def missed_days(raw: Path, now: datetime, settings: Settings) -> list[date]:
 
 def _day_of(moment: datetime, settings: Settings) -> date:
     return last_slot(moment, settings).astimezone(settings.zone).date()
+
+
+def versions() -> dict[str, str | None]:
+    """The exact code that is running."""
+    origin = json.loads(distribution("threads-analytics").read_text("direct_url.json") or "{}")
+    commit = Path(sys.prefix) / "COMMIT"
+    return {
+        "pipeline": version("threads-pipeline"),
+        "pipeline_commit": commit.read_text("utf-8").strip() if commit.is_file() else None,
+        "sdk": version("threads-analytics"),
+        "sdk_commit": origin.get("vcs_info", {}).get("commit_id"),
+    }

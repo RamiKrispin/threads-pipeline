@@ -30,6 +30,8 @@ class FakeThreads:
         """Stats by post ID that replace the made-up ones. None leaves one out."""
         self.failures: dict[str, httpx.Response | Exception] = {}
         """Answers by the end of the path, such as `123/insights`."""
+        self.same_every_day = True
+        """False makes the account stats higher on each day of the month."""
         self.fail_after: int | None = None
         """The network breaks after this many requests."""
         self.requests: list[httpx.Request] = []
@@ -116,6 +118,9 @@ class FakeThreads:
 
     def _account(self, params: httpx.QueryParams) -> httpx.Response:
         data: list[dict[str, Any]] = []
+        extra = 0
+        if not self.same_every_day and "since" in params:
+            extra = datetime.fromtimestamp(int(params["since"]), UTC).day
         for name in params["metric"].split(","):
             if name == "followers_count":
                 if self.followers is not None:
@@ -127,7 +132,10 @@ class FakeThreads:
             elif name == "views":
                 day = datetime.fromtimestamp(int(params["since"]), UTC)
                 values = [
-                    {"value": 70, "end_time": f"{day + timedelta(days=n):%Y-%m-%dT%H:%M:%S}+0000"}
+                    {
+                        "value": 70 + extra,
+                        "end_time": f"{day + timedelta(days=n):%Y-%m-%dT%H:%M:%S}+0000",
+                    }
                     for n in (-1, 0)  # like the live API, also the day before
                 ]
                 data.append({"name": name, "values": values})
@@ -135,5 +143,5 @@ class FakeThreads:
                 links = [{"value": 3, "link_url": "https://example.com/a"}]
                 data.append({"name": name, "link_total_values": links})
             else:
-                data.append({"name": name, "total_value": {"value": 5}})
+                data.append({"name": name, "total_value": {"value": 5 + extra}})
         return httpx.Response(200, json={"data": data})

@@ -4,7 +4,7 @@ Details for the build that the [proposal](pipeline-proposal.md) does not cover. 
 
 **Sources:**
 
-- [Threads stats pipeline: implementation plan](https://claude.ai/artifact/FCb6zM2zekv4dKUsgNz3cN), a Claude Doc
+- Threads stats pipeline: implementation plan, a private document
 - [Threads analytics SDK: development plan](https://github.com/RamiKrispin/ThreadLens/blob/main/docs/threads-sdk-development-plan.md), in ThreadLens
 
 ## Replaced by the proposal
@@ -39,14 +39,14 @@ The SDK reads, retries, checks the token and calculates KPIs. The pipeline store
 
 ## Storage
 
-These tables are a starting point for sub-step 2.2, not a final design. Every key starts with the account ID.
+These tables were the starting point for sub-step 2.2. The tables as built are in [0001_tables.sql](../src/threads_pipeline/migrations/0001_tables.sql). To change them later, add the next numbered file: a used file never changes. Every key starts with the account ID.
 
 | Table | One row per | Notes |
 |---|---|---|
 | Posts | Post | Publication time, type, topic, link, first and last time seen. Text is off by default |
 | Runs | Run | Start, end, period requested, SDK version, status and counts |
 | Post readings | Post and run | Time read, time planned, each count and its status |
-| Account views by day | Metric and day | Meta may revise a day: update it, never add it twice |
+| Account views by day | Metric and day | Meta may revise a day: keep each reading, and use the latest |
 | Account totals | Run, period and metric | Totals of different periods are not additive |
 | Link clicks | Run, period and link | Do not match clicks to a post only because the link is the same |
 | Followers | Run | Count and time read |

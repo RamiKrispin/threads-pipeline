@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import fcntl
-import json
 import os
-import sys
 import time
 import warnings
 from collections.abc import Callable, Iterator
@@ -13,10 +11,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from datetime import time as clock_time
-from importlib.metadata import distribution, version
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import httpx
 from threads_analytics import (
@@ -33,7 +29,8 @@ from threads_analytics import (
 
 from .capture import CapturingTransport
 from .home import Home, Settings, SetupError
-from .runs import RunWriter, last_slot
+from .rows import PACIFIC
+from .runs import RunWriter, last_slot, versions
 
 FORMAT = 1
 """Version of the saved files. Raise it when their content changes."""
@@ -41,8 +38,6 @@ MAX_REQUESTS = 5_000
 """Per reading. Meta allows at least 48,000 in 24 hours."""
 FOLLOWERS_FOR_DEMOGRAPHICS = 100
 BREAKDOWNS = ("country", "city", "age", "gender")
-PACIFIC = ZoneInfo("America/Los_Angeles")
-"""Meta's days start at midnight Pacific time."""
 
 _STOPS_EVERYTHING = (AuthenticationError, TokenError, RateLimitError, RequestBudgetError)
 
@@ -166,7 +161,7 @@ def record(
                 "warnings": reading.warnings,
                 "requests_sent": client.requests_sent,
                 "token_expires_at": token_expires_at,
-                "versions": _versions(),
+                "versions": versions(),
             }
             header = {key: info[key] for key in ("format", "run_id", "account_id")}
             folder = writer.finish({**header, **reading.rows}, info)
@@ -290,15 +285,3 @@ def _token_end(client: ThreadsClient) -> datetime | None:
         return client.token_info().expires_at
     except ThreadsError:
         return None
-
-
-def _versions() -> dict[str, str | None]:
-    """The exact code that took the reading."""
-    origin = json.loads(distribution("threads-analytics").read_text("direct_url.json") or "{}")
-    commit = Path(sys.prefix) / "COMMIT"
-    return {
-        "pipeline": version("threads-pipeline"),
-        "pipeline_commit": commit.read_text("utf-8").strip() if commit.is_file() else None,
-        "sdk": version("threads-analytics"),
-        "sdk_commit": origin.get("vcs_info", {}).get("commit_id"),
-    }

@@ -26,6 +26,11 @@ if home.root != Path(sys.argv[1]).resolve():
 home.create()
 home.save_account('100')
 print('It finds its own private folder: yes')
+from importlib.resources import files
+package = files('threads_pipeline')
+if not (package / 'compose.yaml').is_file() or not list((package / 'migrations').iterdir()):
+    raise SystemExit('The files of the database are not in the installed copy.')
+print('It has the files of the database: yes')
 " "$THREADS_PIPELINE_HOME"
 message="$("${minimal[@]}" "$program" record --if-due 2>&1 || true)"
 echo "$message" | grep -q "There is no token" || { echo "Unexpected: $message" >&2; exit 1; }
