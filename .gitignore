@@ -1,0 +1,18 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+.DS_Store
+
+# Worktrees of the build steps
+.worktrees/
+
+# Output of the step test scripts
+test-results/
+
+# Secrets and private data. They belong in the private folder, never here
+.env
+*token*.txt
+threads-pipeline-data/

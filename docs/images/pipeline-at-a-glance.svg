@@ -1,0 +1,77 @@
+<svg xmlns='http://www.w3.org/2000/svg' width='760' height='864' viewBox='0 0 760 864' font-family='-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif' role='img' aria-label='Every reading is checked before it reaches your KPIs' font-size='13'>
+<rect width='760' height='864' fill='#ffffff'/>
+<defs><marker id='pipe-arrow' viewBox='0 0 10 10' refX='9' refY='5' markerWidth='6' markerHeight='6' orient='auto-start-reverse'>
+<path d='M0 0L10 5L0 10z' fill='#8a8f98'/></marker></defs>
+<text x='24' y='30' font-size='15' font-weight='600' fill='#1c1e21'>Every reading is checked before it reaches your KPIs</text>
+<g>
+<rect x='24' y='136' width='712' height='608' rx='8' fill='none' stroke='#8a8f98' stroke-width='1.25'/>
+<text x='88' y='160' font-weight='600' fill='#1c1e21'>Your dedicated Mac</text></g>
+<g>
+<rect x='40' y='176' width='456' height='552' rx='8' fill='#f3f5f8' stroke='#8a8f98'/>
+<text x='88' y='201' font-size='11.5' fill='#565b63'>Docker containers, easy to move to another Mac</text></g>
+<text x='520' y='201' font-size='11.5' fill='#565b63'>Outside the containers</text>
+<g fill='none' stroke='#8a8f98' stroke-width='1.25'>
+<path d='M250 82H64V356H88' marker-end='url(#pipe-arrow)'/>
+<path d='M284 288V320' marker-end='url(#pipe-arrow)'/>
+<path d='M284 392V424' marker-end='url(#pipe-arrow)'/>
+<path d='M284 496V528' marker-end='url(#pipe-arrow)'/>
+<path d='M284 600V632' marker-end='url(#pipe-arrow)'/>
+<path d='M284 704V768' marker-end='url(#pipe-arrow)'/>
+<path d='M520 252H504V340H480' marker-end='url(#pipe-arrow)'/>
+<path d='M480 372H520' marker-end='url(#pipe-arrow)'/>
+<path d='M480 460H520' marker-end='url(#pipe-arrow)'/>
+<path d='M480 564H520' marker-end='url(#pipe-arrow)'/></g>
+<text x='157' y='72' text-anchor='middle' font-size='11.5' fill='#565b63'>stats, read-only</text>
+<g>
+<rect x='250' y='56' width='260' height='52' rx='8' fill='none' stroke='#8a8f98' stroke-width='1.25'/>
+<text x='380' y='78' text-anchor='middle' font-weight='600' fill='#1c1e21'>Threads API</text>
+<text x='380' y='96' text-anchor='middle' font-size='11.5' fill='#565b63'>Current totals only, no history</text></g>
+<g>
+<rect x='88' y='216' width='392' height='72' rx='8' fill='#ffffff' stroke='#8a8f98' stroke-width='1.25'/>
+<text x='104' y='240' font-weight='600' fill='#1c1e21'>1. Scheduler: Dagster</text>
+<text x='104' y='258' font-size='11.5' fill='#565b63'>Starts each job, retries failures and shows every run</text>
+<text x='104' y='274' font-size='11.5' fill='#565b63'>Catches up if today has no reading yet</text></g>
+<g>
+<rect x='88' y='320' width='392' height='72' rx='8' fill='#ffffff' stroke='#8a8f98' stroke-width='1.25'/>
+<text x='104' y='344' font-weight='600' fill='#1c1e21'>2. Recorder: your SDK</text>
+<text x='104' y='362' font-size='11.5' fill='#565b63'>Reads posts, account stats, followers and demographics</text>
+<text x='104' y='378' font-size='11.5' fill='#565b63'>Saves a raw copy first, so no reading is lost</text></g>
+<g>
+<rect x='88' y='424' width='392' height='72' rx='8' fill='#e6eefb' stroke='#2a6fdb' stroke-width='2'/>
+<text x='104' y='448' font-weight='600' fill='#1c1e21'>3. Data quality checks</text>
+<text x='104' y='466' font-size='11.5' fill='#1c1e21'>Right account, valid values, all posts read, no duplicates</text>
+<text x='104' y='482' font-size='11.5' fill='#1c1e21'>Bad rows are set aside, unusual ones are flagged</text></g>
+<g>
+<rect x='88' y='528' width='392' height='72' rx='8' fill='#ffffff' stroke='#8a8f98' stroke-width='1.25'/>
+<text x='104' y='552' font-weight='600' fill='#1c1e21'>4. Database: Postgres</text>
+<text x='104' y='570' font-size='11.5' fill='#565b63'>Keeps every reading with the time it was taken</text>
+<text x='104' y='586' font-size='11.5' fill='#565b63'>This is the history Meta does not keep</text></g>
+<g>
+<rect x='88' y='632' width='392' height='72' rx='8' fill='#ffffff' stroke='#8a8f98' stroke-width='1.25'/>
+<text x='104' y='656' font-weight='600' fill='#1c1e21'>5. KPI tables: your SDK</text>
+<text x='104' y='674' font-size='11.5' fill='#565b63'>Engagement rates, growth and posts at the same age</text>
+<text x='104' y='690' font-size='11.5' fill='#565b63'>Built only from rows that passed the checks</text></g>
+<g>
+<rect x='520' y='216' width='200' height='72' rx='8' fill='#ffffff' stroke='#8a8f98' stroke-width='1.25'/>
+<text x='536' y='240' font-weight='600' fill='#1c1e21'>Token and settings</text>
+<text x='536' y='258' font-size='11.5' fill='#565b63'>In a private folder,</text>
+<text x='536' y='274' font-size='11.5' fill='#565b63'>never in the repository</text></g>
+<g>
+<rect x='520' y='320' width='200' height='72' rx='8' fill='#ffffff' stroke='#8a8f98' stroke-width='1.25'/>
+<text x='536' y='344' font-weight='600' fill='#1c1e21'>Raw readings</text>
+<text x='536' y='362' font-size='11.5' fill='#565b63'>Files the database can be</text>
+<text x='536' y='378' font-size='11.5' fill='#565b63'>rebuilt from</text></g>
+<g>
+<rect x='520' y='424' width='200' height='72' rx='8' fill='#e6eefb' stroke='#2a6fdb' stroke-width='2'/>
+<text x='536' y='448' font-weight='600' fill='#1c1e21'>Alerts to you</text>
+<text x='536' y='466' font-size='11.5' fill='#1c1e21'>Failed check, missed day</text>
+<text x='536' y='482' font-size='11.5' fill='#1c1e21'>or token about to end</text></g>
+<g>
+<rect x='520' y='528' width='200' height='72' rx='8' fill='#ffffff' stroke='#8a8f98' stroke-width='1.25'/>
+<text x='536' y='552' font-weight='600' fill='#1c1e21'>Nightly backup</text>
+<text x='536' y='570' font-size='11.5' fill='#565b63'>Restores the database</text>
+<text x='536' y='586' font-size='11.5' fill='#565b63'>here or on another Mac</text></g>
+<g>
+<rect x='88' y='768' width='392' height='72' rx='8' fill='none' stroke='#8a8f98' stroke-width='1.25' stroke-dasharray='4 4'/>
+<text x='104' y='792' font-weight='600' fill='#1c1e21'>Dashboard: next project</text>
+<text x='104' y='810' font-size='11.5' fill='#565b63'>Reads the KPI tables and never calls Threads itself</text></g></svg>
