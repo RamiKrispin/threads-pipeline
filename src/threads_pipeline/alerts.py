@@ -213,14 +213,26 @@ def ask_telegram(
     return answer.get("result")
 
 
+def bot_name(token: SecretStr, http_transport: httpx.BaseTransport | None = None) -> str:
+    return str(ask_telegram(token, "getMe", {}, http_transport)["username"])
+
+
 def find_chat(
     token: SecretStr, http_transport: httpx.BaseTransport | None = None
 ) -> tuple[str, str] | None:
-    """The number and name of the person who last wrote to the bot."""
-    for update in reversed(ask_telegram(token, "getUpdates", {}, http_transport)):
-        chat = update.get("message", {}).get("chat", {})
-        if chat.get("type") == "private":
-            return str(chat["id"]), str(chat.get("first_name") or chat["id"])
+    """Wait up to three minutes for a message to the bot. The number and name of who sent it.
+
+    A message of the last 24 hours also counts, because Telegram keeps it that long.
+    """
+    values = {"timeout": 10}  # Telegram answers as soon as there is a message
+    for _ in range(18):
+        updates = ask_telegram(token, "getUpdates", values, http_transport)
+        for update in reversed(updates):
+            chat = update.get("message", {}).get("chat", {})
+            if chat.get("type") == "private":
+                return str(chat["id"]), str(chat.get("first_name") or chat["id"])
+        if updates:
+            values["offset"] = updates[-1]["update_id"] + 1
     return None
 
 

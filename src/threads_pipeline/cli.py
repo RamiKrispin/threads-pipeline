@@ -284,17 +284,21 @@ def _alerts_setup(home: Home, http_transport: httpx.BaseTransport | None) -> int
         chat = ""
     elif text:
         token = SecretStr(text)
-        input("In Telegram, open your bot, send it any message, and then press Enter here: ")
         try:
+            name = alerts.bot_name(token, http_transport)
+            print(f"Open your bot at https://t.me/{name}, press Start and send it any message.")
+            print("Waiting up to 3 minutes for your message...", flush=True)
             found = alerts.find_chat(token, http_transport)
         except httpx.HTTPError as err:
             raise SetupError(f"Telegram can't be reached: {type(err).__name__}") from None
         except alerts.TelegramError as err:
             raise SetupError(f"Nothing was changed: {err}") from None
+        except KeyboardInterrupt:
+            raise SetupError("Nothing was changed.") from None
         if found is None:
-            raise SetupError("Nothing was changed: your bot has no new message. Try again.")
-        chat, name = found
-        if input(f"Send alerts to {name}? [y/N] ").strip().lower() not in ("y", "yes"):
+            raise SetupError(f"Nothing was changed: no message reached @{name}. Try again.")
+        chat, person = found
+        if input(f"Send alerts to {person}? [y/N] ").strip().lower() not in ("y", "yes"):
             print("Nothing was changed.")
             return 1
         write_safely(home.telegram_token_file, text)
