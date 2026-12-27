@@ -9,13 +9,13 @@ This is step 1 of the [plan](docs/pipeline-proposal.md): a daily recorder that s
 | Folder | Holds |
 |---|---|
 | This repository | Code, tests and documents. No token, account name or stats |
-| Private folder, `~/threads-pipeline-data` | Settings, token, readings, logs and an installed copy of the code |
+| Private folder, `threads-pipeline-data` next to this repository | Settings, token, readings, logs and an installed copy of the code |
 
 To use another private folder, set `THREADS_PIPELINE_HOME` when you install. It can't be inside a Git repository.
 
 ## Start recording
 
-You need [uv](https://docs.astral.sh/uv/) and a 60-day token ([how to get one](https://github.com/RamiKrispin/ThreadLens/blob/main/sdk/docs/setup.md)).
+Run these commands from this repository. You need [uv](https://docs.astral.sh/uv/) and a 60-day token ([how to get one](https://github.com/RamiKrispin/ThreadLens/blob/main/sdk/docs/setup.md)).
 
 1. Install a copy in the private folder:
 
@@ -26,13 +26,13 @@ You need [uv](https://docs.astral.sh/uv/) and a 60-day token ([how to get one](h
 2. Save the token and confirm the account. Add `--from-env` to take the token from `THREADS_API_KEY` instead of typing it:
 
    ```bash
-   ~/threads-pipeline-data/app/bin/threads-pipeline setup
+   ../threads-pipeline-data/app/bin/threads-pipeline setup
    ```
 
 3. Turn on daily recording:
 
    ```bash
-   ~/threads-pipeline-data/app/bin/threads-pipeline schedule on
+   ../threads-pipeline-data/app/bin/threads-pipeline schedule on
    ```
 
 | Command | What it does |

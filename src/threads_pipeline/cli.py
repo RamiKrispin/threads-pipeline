@@ -56,7 +56,9 @@ def main(
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="threads-pipeline", description=__doc__)
-    parser.add_argument("--home", help=f"the private folder. Default: ${HOME_VARIABLE}")
+    parser.add_argument(
+        "--home", help=f"the private folder. Default: ${HOME_VARIABLE}, or where this is installed"
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     setup = commands.add_parser("setup", help="save the token and confirm the account")
     setup.add_argument(

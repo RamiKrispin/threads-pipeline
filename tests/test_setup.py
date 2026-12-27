@@ -64,7 +64,8 @@ def test_an_installed_copy_finds_its_own_folder_before_setup(
 ) -> None:
     (tmp_path / "app").mkdir()
     monkeypatch.setattr("sys.prefix", str(tmp_path / "app"))
-    assert Home.find().root == Path("~/threads-pipeline-data").expanduser()
+    with pytest.raises(SetupError, match="Which private folder"):
+        Home.find()
     (tmp_path / "app" / "COMMIT").touch()
     assert Home.find().root == tmp_path.resolve()
 

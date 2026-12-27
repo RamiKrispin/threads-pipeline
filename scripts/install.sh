@@ -2,13 +2,15 @@
 # Installs a copy of the pipeline in the private folder, so that the daily job never depends on
 # this checkout. Run it again to update. It turns nothing on and does not contact Threads.
 #
-#   bash scripts/install.sh                          uses ~/threads-pipeline-data
+#   bash scripts/install.sh        uses the folder threads-pipeline-data next to this repository
 #   THREADS_PIPELINE_HOME=/some/folder bash scripts/install.sh
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 umask 077
 
-home="${THREADS_PIPELINE_HOME:-$HOME/threads-pipeline-data}"
+# The main checkout, also when this runs from a worktree inside it.
+repository="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+home="${THREADS_PIPELINE_HOME:-$(dirname "$repository")/threads-pipeline-data}"
 if [ -n "$(git status --porcelain -- src pyproject.toml uv.lock)" ]; then
     echo "Commit the changes in src, pyproject.toml and uv.lock first." >&2
     exit 1

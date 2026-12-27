@@ -15,7 +15,6 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import SecretStr
 
 HOME_VARIABLE = "THREADS_PIPELINE_HOME"
-DEFAULT_HOME = Path("~/threads-pipeline-data")
 
 SETTINGS_TEMPLATE = """\
 # Settings of the Threads pipeline. The token is not here: it is in secrets/token.
@@ -65,7 +64,10 @@ class Home:
         elif Path(sys.prefix).name == "app" and (Path(sys.prefix) / "COMMIT").is_file():
             root = installed
         else:
-            root = DEFAULT_HOME
+            raise SetupError(
+                "Which private folder? Use the copy that scripts/install.sh installed in it, "
+                f"or give the folder with --home or {HOME_VARIABLE}."
+            )
         root = root.expanduser().resolve()
         if any((folder / ".git").exists() for folder in (root, *root.parents)):
             raise SetupError(f"The private folder {root} is inside a Git repository. Move it out.")
