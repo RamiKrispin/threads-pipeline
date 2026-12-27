@@ -35,4 +35,8 @@ print('It has the files of the database: yes')
 message="$("${minimal[@]}" "$program" record --if-due 2>&1 || true)"
 echo "$message" | grep -q "There is no token" || { echo "Unexpected: $message" >&2; exit 1; }
 echo "Without a token it stops: yes"
+for file in COMMIT docker/Dockerfile src/threads_pipeline/jobs.py uv.lock; do
+    [ -f "$THREADS_PIPELINE_HOME/app/source/$file" ] || { echo "No $file for the containers" >&2; exit 1; }
+done
+echo "It has the code for the containers: yes"
 "${minimal[@]}" "$program" schedule show | plutil -lint -

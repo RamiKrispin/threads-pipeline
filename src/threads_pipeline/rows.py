@@ -116,6 +116,18 @@ def _post(row: Row) -> dict[str, Any]:
     return {"account_id": row["account_id"], **clean}
 
 
+def _post_reading(row: Row) -> dict[str, Any]:
+    """Only the frequent readings of new posts have a planned time and a number of missed ones."""
+    planned_for, missed = row.get("planned_for"), row.get("missed_before")
+    if missed is not None and (type(missed) is not int or missed < 0):
+        raise BadRowError("wrong value: missed_before")
+    return {
+        **post_insights(row).to_rows()[0],
+        "planned_for": _moment({**row, "observed_at": planned_for}) if planned_for else None,
+        "missed_before": missed,
+    }
+
+
 def _account_day(row: Row) -> dict[str, Any]:
     insights = account_insights(row)
     day = insights.since.astimezone(PACIFIC).date()
@@ -194,11 +206,7 @@ class Table:
 
 POSTS = Table("posts", ("account_id", "post_id"), _post)
 READINGS = (
-    Table(
-        "post_readings",
-        ("account_id", "post_id", "observed_at"),
-        lambda row: post_insights(row).to_rows()[0],
-    ),
+    Table("post_readings", ("account_id", "post_id", "observed_at"), _post_reading),
     Table("account_days", ("account_id", "pacific_date", "observed_at"), _account_day),
     Table("account_views_by_day", ("account_id", "pacific_date", "observed_at"), _views_of_day),
     Table("link_clicks", ("account_id", "since", "until", "url", "observed_at"), _link),

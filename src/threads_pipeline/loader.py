@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterator
+from collections.abc import Container, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -54,20 +54,32 @@ class Report:
     """Readings that could not be loaded."""
 
 
-def saved_runs(home: Home) -> Iterator[Run]:
-    """Everything the database is built from: the recorder's readings, then the imported ones."""
-    yield from finished_runs(home.raw)
+def saved_runs(home: Home, skip: Container[str] = ()) -> Iterator[Run]:
+    """Everything the database is built from: daily readings, those of new posts, and imports."""
+    yield from finished_runs(home.raw, skip=skip)
+    yield from finished_runs(home.new_posts, by_day=True, skip=skip)
     yield from imported_runs(home)
 
 
-def load_new(connection: Connection, home: Home, account_id: str, now: datetime) -> Report:
-    """Load the readings that are not in the database yet, and calculate the KPIs again."""
+def load_new(
+    connection: Connection,
+    home: Home,
+    account_id: str,
+    now: datetime,
+    *,
+    only_new: bool = False,
+) -> Report:
+    """Load the readings that are not in the database yet, and calculate the KPIs again.
+
+    With `only_new` it is quick enough to run after every reading: it does not check that the
+    files of loaded readings are unchanged, and leaves the KPIs as they are.
+    """
     if not account_id:
         raise SetupError("No account is confirmed yet. Run: threads-pipeline setup")
     migrate(connection)
     loaded = _loaded(connection)
     report = Report()
-    for run in saved_runs(home):
+    for run in saved_runs(home, skip=loaded if only_new else ()):
         checksum = run.info.get("sha256", {}).get("readings.json")
         if run.folder.name in loaded:
             if loaded[run.folder.name] != checksum:
@@ -81,8 +93,9 @@ def load_new(connection: Connection, home: Home, account_id: str, now: datetime)
         except (psycopg.DataError, psycopg.IntegrityError) as err:
             # A row that the checks let through. Only its kind is shown, not its values.
             report.problems.append(f"{run.folder.name}: {type(err).__name__} in the database")
-    with connection.transaction():
-        kpis.refresh(connection, now)
+    if not only_new:
+        with connection.transaction():
+            kpis.refresh(connection, now)
     return report
 
 
@@ -195,7 +208,7 @@ def _save_post(
     connection: Connection, clean: dict[str, Any], row: dict[str, Any], run: Run
 ) -> None:
     """Add a post or update it. The result does not depend on the order of loading."""
-    from_list = run.info.get("source", "recorder") == "recorder"
+    from_list = run.info.get("source") != "notebooks"
     values = {
         **clean,
         "details_seen_at": run.info["started_at"] if from_list else None,

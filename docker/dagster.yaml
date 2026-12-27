@@ -1,0 +1,39 @@
+storage:
+  postgres:
+    postgres_db:
+      hostname: postgres
+      port: 5432
+      username: threads
+      password:
+        env: DATABASE_PASSWORD
+      db_name: dagster
+
+# Runs are small, so they start as programs in the container with the code. Dagster therefore
+# needs no control of Docker.
+run_launcher:
+  module: dagster.core.launcher
+  class: DefaultRunLauncher
+
+concurrency:
+  runs:
+    max_concurrent_runs: 3
+
+run_monitoring:
+  enabled: true
+  max_runtime_seconds: 1800
+
+# The output of the programs is not saved. Each step reports what it did, without private values.
+compute_logs:
+  module: dagster._core.storage.noop_compute_log_manager
+  class: NoOpComputeLogManager
+
+retention:
+  schedule:
+    purge_after_days: 30
+  sensor:
+    purge_after_days: 7
+
+telemetry:
+  enabled: false
+nux:
+  enabled: false

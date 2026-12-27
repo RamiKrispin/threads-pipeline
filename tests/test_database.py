@@ -431,3 +431,27 @@ def test_a_wrong_cell_is_set_aside(command: Command, database: Database, tmp_pat
     assert command("import-notebooks", source) == 1
     assert number(database, "select count(*) from readings.rows_set_aside") == 2
     assert number(database, "select count(*) from readings.followers") == 0
+
+
+def test_a_database_of_step_2_gets_the_new_columns(
+    command: Command, database: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rows that are there stay, also in a database that is upgraded and not rebuilt."""
+    package = Path(database_module.__file__).parent
+    (tmp_path / "migrations").mkdir()
+    first = "0001_tables.sql"
+    (tmp_path / "migrations" / first).write_bytes((package / "migrations" / first).read_bytes())
+    with monkeypatch.context() as patch:
+        patch.setattr(database_module, "files", lambda _: tmp_path)
+        with database.connect(write=True) as connection:
+            assert migrate(connection) == [first]
+            connection.execute(
+                "insert into readings.runs (run_id, source, account_id, started_at, finished_at, "
+                "complete, failures, warnings, versions, readings_sha256) values "
+                "('old', 'recorder', %s, now(), now(), true, '[]', '[]', '{}', '')",
+                [ACCOUNT],
+            )
+    command("record")
+    command("load")
+    assert number(database, "select count(*) from readings.runs") == 2
+    assert number(database, "select count(planned_for) from readings.post_readings") == 0

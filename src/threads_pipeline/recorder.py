@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import os
 import time
+import traceback
 import warnings
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -18,6 +19,7 @@ import httpx
 from threads_analytics import (
     AuthenticationError,
     FollowerCount,
+    NetworkError,
     Post,
     RateLimitError,
     RequestBudgetError,
@@ -39,7 +41,21 @@ MAX_REQUESTS = 5_000
 FOLLOWERS_FOR_DEMOGRAPHICS = 100
 BREAKDOWNS = ("country", "city", "age", "gender")
 
+TABLES = (
+    "followers",
+    "posts",
+    "post_readings",
+    "account_days",
+    "account_views_by_day",
+    "link_clicks",
+    "demographic_breakdowns",
+    "demographics",
+)
+"""Every reading has all of them. Those that were not read are empty."""
+
 _STOPS_EVERYTHING = (AuthenticationError, TokenError, RateLimitError, RequestBudgetError)
+TEMPORARY = {kind.__name__ for kind in (*_STOPS_EVERYTHING, NetworkError)} | {"NotRead"}
+"""Failures that say nothing about the post itself."""
 
 
 class WrongAccountError(SetupError):
@@ -51,23 +67,11 @@ class AlreadyRunningError(Exception):
 
 
 @dataclass
-class _Reading:
+class Reading:
     """What has been read so far, and what could not be read."""
 
     rows: dict[str, list[dict[str, Any]]] = field(
-        default_factory=lambda: {
-            name: []
-            for name in (
-                "followers",
-                "posts",
-                "post_readings",
-                "account_days",
-                "account_views_by_day",
-                "link_clicks",
-                "demographic_breakdowns",
-                "demographics",
-            )
-        }
+        default_factory=lambda: {name: [] for name in TABLES}
     )
     failures: list[dict[str, Any]] = field(default_factory=list)
     """Requests that failed. The reading is then incomplete."""
@@ -96,17 +100,72 @@ class Result:
 
 
 @contextmanager
-def only_one(home: Home) -> Iterator[None]:
-    """Hold the lock during a reading. macOS releases it if the program stops for any reason."""
+def only_one(
+    home: Home, *, wait: int = 0, sleep: Callable[[float], None] = time.sleep
+) -> Iterator[None]:
+    """Hold the lock during a reading. The system releases it if the program stops for any reason.
+
+    `wait` is how many seconds to wait for a reading that is under way.
+    """
     handle = os.open(home.lock_file, os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise AlreadyRunningError("Another reading is under way. Nothing was done.") from None
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if wait <= 0:
+                    raise AlreadyRunningError(
+                        "Another reading is under way. Nothing was done."
+                    ) from None
+            sleep(5)
+            wait -= 5
         yield
     finally:
         os.close(handle)
+
+
+def describe(err: Exception) -> str:
+    """What may be logged. Other messages could name the account or hold private values."""
+    if isinstance(err, SetupError | AlreadyRunningError):
+        return f"{type(err).__name__}, {err}"
+    if isinstance(err, ThreadsError):
+        return f"{type(err).__name__}, nothing was saved"
+    place = traceback.extract_tb(err.__traceback__)[-1]
+    return f"{type(err).__name__} at {Path(place.filename).name}:{place.lineno}"
+
+
+@contextmanager
+def open_account(
+    home: Home,
+    settings: Settings,
+    clock: Callable[[], datetime],
+    http_transport: httpx.BaseTransport | None,
+    sleep: Callable[[float], None],
+) -> Iterator[tuple[ThreadsClient, CapturingTransport]]:
+    """A connection to Threads, once the token is proven to belong to the confirmed account."""
+    if not settings.account_id:
+        raise SetupError("No account is confirmed yet. Run: threads-pipeline setup")
+    token = home.token()
+    capture = CapturingTransport(token, clock, http_transport)
+    client = ThreadsClient(
+        token,
+        http_transport=capture,
+        clock=clock,
+        sleep=sleep,
+        max_requests=MAX_REQUESTS,
+    )
+    try:
+        with client, warnings.catch_warnings():
+            warnings.simplefilter("ignore", UnreliableMetricWarning)  # saved as likes_reliable
+            if client.me().id != settings.account_id:
+                raise WrongAccountError(
+                    "The token belongs to another account than the one in settings.toml. "
+                    "Nothing was saved."
+                )
+            yield client, capture
+    finally:
+        capture.close()
 
 
 def record(
@@ -119,30 +178,12 @@ def record(
     sleep: Callable[[float], None] = time.sleep,
 ) -> Result:
     """Take one reading and save it. The caller holds the lock."""
-    if not settings.account_id:
-        raise SetupError("No account is confirmed yet. Run: threads-pipeline setup")
-    token = home.token()
     started_at = clock()
-    capture = CapturingTransport(token, clock, http_transport)
-    client = ThreadsClient(
-        token,
-        http_transport=capture,
-        clock=clock,
-        sleep=sleep,
-        max_requests=MAX_REQUESTS,
-    )
-    writer: RunWriter | None = None
-    try:
-        with client, warnings.catch_warnings():
-            warnings.simplefilter("ignore", UnreliableMetricWarning)  # saved as likes_reliable
-            if client.me().id != settings.account_id:
-                raise WrongAccountError(
-                    "The token belongs to another account than the one in settings.toml. "
-                    "Nothing was saved."
-                )
-            writer = RunWriter(home.raw, started_at)
+    with open_account(home, settings, clock, http_transport, sleep) as (client, capture):
+        writer = RunWriter(home.raw, started_at)
+        try:
             capture.save = writer.add_response
-            reading = _Reading()
+            reading = Reading()
             # What Threads can't give again later comes first.
             _read_followers(client, reading)
             _read_posts(client, reading, started_at, settings)
@@ -166,13 +207,11 @@ def record(
             header = {key: info[key] for key in ("format", "run_id", "account_id")}
             folder = writer.finish({**header, **reading.rows}, info)
             return Result(folder, not reading.failures, info)
-    finally:
-        capture.close()
-        if writer is not None:
+        finally:
             writer.close()
 
 
-def _read_followers(client: ThreadsClient, reading: _Reading) -> None:
+def _read_followers(client: ThreadsClient, reading: Reading) -> None:
     followers: FollowerCount | None = None
     with reading.part("followers"):
         followers = client.follower_count()
@@ -216,9 +255,7 @@ def _read_followers(client: ThreadsClient, reading: _Reading) -> None:
                 reading.warnings.append(f"demographics {breakdown}: no groups")
 
 
-def _read_posts(
-    client: ThreadsClient, reading: _Reading, now: datetime, settings: Settings
-) -> None:
+def _read_posts(client: ThreadsClient, reading: Reading, now: datetime, settings: Settings) -> None:
     if reading.stopped:
         reading.failed("posts", "NotRead", "Reading stopped before this.")
         return
@@ -228,14 +265,22 @@ def _read_posts(
             posts += page.posts
             for record in page.invalid:
                 reading.failed("post", "InvalidRecord", record.reason, post_id=record.id)
-    for post in posts:
-        for row in post.to_rows():
-            del row["text"], row["username"]
-            reading.rows["posts"].append({"account_id": settings.account_id, **row})
+    add_posts(reading, posts, settings)
     if reading.stopped:
         for post in posts:
             reading.failed("post stats", "NotRead", "Reading stopped before this.", post_id=post.id)
         return
+    read_stats(client, reading, posts)
+
+
+def add_posts(reading: Reading, posts: list[Post], settings: Settings) -> None:
+    for post in posts:
+        for row in post.to_rows():
+            del row["text"], row["username"]
+            reading.rows["posts"].append({"account_id": settings.account_id, **row})
+
+
+def read_stats(client: ThreadsClient, reading: Reading, posts: list[Post]) -> None:
     batch = client.post_insights_many(posts)
     reposts = {post.id for post in posts if post.is_repost}
     for stats in batch.insights:
@@ -255,7 +300,7 @@ def _read_posts(
 
 
 def _read_account_days(
-    client: ThreadsClient, reading: _Reading, now: datetime, settings: Settings
+    client: ThreadsClient, reading: Reading, now: datetime, settings: Settings
 ) -> None:
     """One request per day that is over, so that the totals of different days can be added."""
     today = now.astimezone(PACIFIC).date()

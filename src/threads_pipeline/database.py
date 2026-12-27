@@ -1,4 +1,4 @@
-"""The Postgres container, the connection to it, and the versions of its tables."""
+"""The containers, the connection to Postgres, and the versions of its tables."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from importlib.resources import as_file, files
+from pathlib import Path
 from typing import Any
 
 import psycopg
@@ -21,6 +22,8 @@ from .home import Home, Settings, SetupError, write_safely
 
 Connection = psycopg.Connection[DictRow]
 
+DAGSTER = ("code", "web", "daemon")
+"""The containers of Dagster: the jobs, the web page, and what starts the jobs."""
 _ONE_WRITER = 7_204_110_001
 """The number of the lock that a writing command holds. It only has to be unique in the database."""
 
@@ -30,40 +33,78 @@ class Database:
     home: Home
     port: int
     project: str = "threads-pipeline"
-    """Docker puts it in the names of the container and the volume."""
+    """Docker puts it in the names of the containers and the volume."""
+    host: str = "127.0.0.1"
+    web_port: int = 55433
+    source: Path | None = None
+    """The code for the containers of Dagster. Default: what install.sh put in the app folder."""
+    more_files: tuple[Path, ...] = ()
+    """More files for Docker Compose, which the tests use."""
 
     @classmethod
     def of(cls, home: Home, settings: Settings) -> Database:
-        return cls(home, settings.database_port)
+        return cls(home, settings.database_port, web_port=settings.web_port)
 
     def start(self) -> None:
         """Start the container and wait until it answers. It also starts again with Docker."""
         if not self.home.database_password_file.exists():
             write_safely(self.home.database_password_file, secrets.token_urlsafe(32))
-        self._compose("up", "--detach", "--wait")
+        self._compose("up", "--detach", "--wait", "postgres")
 
     def stop(self) -> None:
         """Stop the container. The data stays in Docker's volume."""
-        self._compose("stop")
+        self._compose("stop", "postgres")
 
-    def _compose(self, *arguments: str) -> None:
-        docker = shutil.which("docker")
+    def start_dagster(self) -> None:
+        """Build the containers of Dagster, start them and wait until they answer."""
+        if not (self.source or self.home.source).is_dir():
+            raise SetupError("The code for the containers is missing. Run: bash scripts/install.sh")
+        self.start()
+        with self.connect() as connection:
+            found = connection.execute("select from pg_database where datname = 'dagster'")
+            if not found.fetchall():
+                connection.execute("create database dagster")
+        # Always new containers, so that a corrected setting or token is used at once.
+        self._compose("up", "--detach", "--wait", "--build", "--force-recreate", *DAGSTER)
+
+    def stop_dagster(self) -> None:
+        self._compose("stop", *DAGSTER)
+
+    def dagster_is_on(self) -> bool:
+        """False as well when Docker is not running, because then nothing is recorded."""
+        try:
+            running = self._compose("ps", "--services", "--status", "running")
+        except SetupError:
+            return False
+        return set(DAGSTER) <= set(running.split())
+
+    def _compose(self, *arguments: str) -> str:
+        docker = shutil.which("docker") or shutil.which("docker", path="/usr/local/bin")
         if docker is None:
             raise SetupError("Docker was not found. Install Docker Desktop and open it once.")
         environment = {
             **os.environ,
             "DATABASE_PORT": str(self.port),
             "DATABASE_PASSWORD_FILE": str(self.home.database_password_file),
+            "WEB_PORT": str(self.web_port),
+            "PRIVATE_FOLDER": str(self.home.root),
+            "SOURCE_FOLDER": str(self.source or self.home.source),
+            "RUN_AS": f"{os.getuid()}:{os.getgid()}",
+            "TIME_ZONE": time_zone(),
         }
         with as_file(files("threads_pipeline") / "compose.yaml") as file:
+            chosen = [part for f in (file, *self.more_files) for part in ("-f", str(f))]
             done = subprocess.run(  # noqa: S603 - fixed arguments, no shell
-                [docker, "compose", "-f", str(file), "-p", self.project, *arguments],
+                [docker, "compose", *chosen, "-p", self.project, *arguments],
                 env=environment,
                 capture_output=True,
                 text=True,
             )
         if done.returncode != 0:
-            raise SetupError(f"Docker could not do this. Is it running?\n{done.stderr.strip()}")
+            raise SetupError(
+                f"Docker could not do this. Is it running?\n{done.stderr.strip()[-3000:]}"
+            )
+        return done.stdout
 
     @contextmanager
     def connect(self, *, write: bool = False) -> Iterator[Connection]:
@@ -72,7 +113,7 @@ class Database:
             raise SetupError("There is no database yet. Run: threads-pipeline database start")
         try:
             connection = psycopg.connect(
-                host="127.0.0.1",
+                host=self.host,
                 port=self.port,
                 user="threads",
                 dbname="threads",
@@ -94,6 +135,14 @@ class Database:
                 if not got or not got["locked"]:
                     raise SetupError("Another command is writing to the database. Try again later.")
             yield connection
+
+
+def time_zone() -> str:
+    """The time zone of this computer, such as America/Chicago. Containers would use UTC."""
+    if chosen := os.environ.get("TZ"):
+        return chosen
+    _, found, name = os.path.realpath("/etc/localtime").partition("zoneinfo/")
+    return name if found else "UTC"
 
 
 def migrate(connection: Connection) -> list[str]:
