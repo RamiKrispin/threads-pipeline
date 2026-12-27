@@ -59,10 +59,10 @@ class Home:
     def find(cls, chosen: str | None = None) -> Home:
         """The folder given, else the variable, else the one this copy is installed in."""
         given = chosen or os.environ.get(HOME_VARIABLE)
-        installed = Path(sys.prefix).parent
+        installed = Path(sys.prefix).parent  # install.sh leaves a COMMIT file in the app folder
         if given:
             root = Path(given)
-        elif Path(sys.prefix).name == "app" and (installed / "settings.toml").is_file():
+        elif Path(sys.prefix).name == "app" and (Path(sys.prefix) / "COMMIT").is_file():
             root = installed
         else:
             root = DEFAULT_HOME

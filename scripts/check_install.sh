@@ -17,13 +17,16 @@ if "${minimal[@]}" "$program" record --if-due 2>/dev/null; then
     exit 1
 fi
 "${minimal[@]}" "$THREADS_PIPELINE_HOME/app/bin/python" -c "
+import sys
 from pathlib import Path
 from threads_pipeline.home import Home
 home = Home.find()
+if home.root != Path(sys.argv[1]).resolve():
+    raise SystemExit('The installed copy uses another private folder.')
 home.create()
 home.save_account('100')
-print('Private folder found:', home.root.name)
-"
+print('It finds its own private folder: yes')
+" "$THREADS_PIPELINE_HOME"
 message="$("${minimal[@]}" "$program" record --if-due 2>&1 || true)"
 echo "$message" | grep -q "There is no token" || { echo "Unexpected: $message" >&2; exit 1; }
 echo "Without a token it stops: yes"

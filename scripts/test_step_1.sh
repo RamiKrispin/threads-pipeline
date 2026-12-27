@@ -10,16 +10,27 @@ results="test-results/step-1.txt"
 mkdir -p test-results
 failed=0
 
-run() {
-    local name="$1"
+names=()
+pids=()
+output="$(mktemp -d)"
+trap 'rm -rf "$output"' EXIT
+
+# The checks don't depend on each other, so they run side by side. The results keep this order.
+start() {
+    names+=("$1")
     shift
-    printf '\n=== %s\n' "$name"
-    if "$@" 2>&1; then
-        printf -- '--- PASS: %s\n' "$name"
-    else
-        printf -- '--- FAIL: %s\n' "$name"
-        failed=$((failed + 1))
-    fi
+    "$@" >"$output/${#names[@]}" 2>&1 &
+    pids+=("$!")
+}
+
+show_results() {
+    local i
+    for i in "${!names[@]}"; do
+        printf '\n=== %s\n' "${names[$i]}"
+        if wait "${pids[$i]}"; then status=PASS; else status=FAIL; failed=$((failed + 1)); fi
+        cat "$output/$((i + 1))"
+        printf -- '--- %s: %s\n' "$status" "${names[$i]}"
+    done
 }
 
 all_checks() {
@@ -28,17 +39,21 @@ all_checks() {
     echo "Commit: $(git rev-parse --short HEAD) on $(git branch --show-current)"
     echo "Uncommitted changes: $(git status --porcelain -- . | wc -l | tr -d ' ')"
 
-    run "Install" uv sync --locked --quiet
+    if ! uv sync --locked --quiet; then
+        echo "RESULT: THE LIBRARIES COULD NOT BE INSTALLED"
+        return 1
+    fi
     echo "Python: $(uv run --no-sync python --version 2>&1)"
-    run "Recording, account check and token safety" \
+    start "Recording, account check and token safety" \
         uv run --no-sync pytest -v --no-header --color=no tests/test_record.py
-    run "Daily schedule, catch-up and 31 simulated days" \
+    start "Daily schedule, catch-up and 31 simulated days" \
         uv run --no-sync pytest -v --no-header --color=no tests/test_days.py
-    run "Setup and status" uv run --no-sync pytest -v --no-header --color=no tests/test_setup.py
-    run "Installed copy, started like macOS does" bash scripts/check_install.sh
-    run "Code style" uv run --no-sync ruff check --quiet .
-    run "Formatting" uv run --no-sync ruff format --check --quiet .
-    run "Types" uv run --no-sync mypy --no-color-output
+    start "Setup and status" uv run --no-sync pytest -v --no-header --color=no tests/test_setup.py
+    start "Installed copy, started like macOS does" bash scripts/check_install.sh
+    start "Code style" uv run --no-sync ruff check --quiet .
+    start "Formatting" uv run --no-sync ruff format --check --quiet .
+    start "Types" uv run --no-sync mypy --no-color-output
+    show_results
 
     echo
     if [ "$failed" -eq 0 ]; then

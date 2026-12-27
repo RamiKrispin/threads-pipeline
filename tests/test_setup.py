@@ -59,6 +59,16 @@ def test_folder_inside_a_repository_is_refused(tmp_path: Path) -> None:
         Home.find(str(tmp_path / "data"))
 
 
+def test_an_installed_copy_finds_its_own_folder_before_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "app").mkdir()
+    monkeypatch.setattr("sys.prefix", str(tmp_path / "app"))
+    assert Home.find().root == Path("~/threads-pipeline-data").expanduser()
+    (tmp_path / "app" / "COMMIT").touch()
+    assert Home.find().root == tmp_path.resolve()
+
+
 def test_token_that_others_can_read_is_refused(run: Command, home: Home, api: FakeThreads) -> None:
     home.token_file.chmod(0o644)
     assert run("record") == 1
