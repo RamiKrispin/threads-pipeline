@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Installs the pipeline in a temporary private folder and starts it the way macOS does, with an
+# almost empty environment. There is no token, so it has to stop before contacting Threads.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+THREADS_PIPELINE_HOME="$(mktemp -d)/private folder"
+export THREADS_PIPELINE_HOME
+trap 'rm -rf "$(dirname "$THREADS_PIPELINE_HOME")"' EXIT
+
+bash scripts/install.sh
+program="$THREADS_PIPELINE_HOME/app/bin/threads-pipeline"
+minimal=(env -i "HOME=$HOME" PATH=/usr/bin:/bin)
+
+if "${minimal[@]}" "$program" record --if-due 2>/dev/null; then
+    echo "It should have asked for the setup." >&2
+    exit 1
+fi
+"${minimal[@]}" "$THREADS_PIPELINE_HOME/app/bin/python" -c "
+from pathlib import Path
+from threads_pipeline.home import Home
+home = Home.find()
+home.create()
+home.save_account('100')
+print('Private folder found:', home.root.name)
+"
+message="$("${minimal[@]}" "$program" record --if-due 2>&1 || true)"
+echo "$message" | grep -q "There is no token" || { echo "Unexpected: $message" >&2; exit 1; }
+echo "Without a token it stops: yes"
+"${minimal[@]}" "$program" schedule show | plutil -lint -

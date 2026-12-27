@@ -142,10 +142,9 @@ Finished when it has run for seven days without help and can be rebuilt from a b
 
 ## Decisions needed
 
-Step 1 needs only the first two. Already decided: Dagster with Postgres in Docker (December 27, 2026).
+Step 1 needs only the first two. Already decided: Dagster with Postgres in Docker, and no dbt (December 27, 2026). Dagster’s asset checks cover validation, and the KPI definitions stay in the SDK.
 
 - [ ] What should the private repository be called? Recommended: `threads-pipeline`.
 - [ ] May step 1 start recording before the rest is built? Recommended: yes.
-- [ ] Should dbt be added for data transformation and validation? Recommended: not for now. Dagster’s asset checks cover validation, and the KPI definitions stay in the SDK.
 - [ ] Where should alerts go? Recommended: email, plus an outside heartbeat service for when the Mac is off.
 - [ ] Should post text be stored? Recommended: no, until the dashboard needs it.
