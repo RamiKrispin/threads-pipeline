@@ -6,16 +6,11 @@ The containers, their image and their volume belong to the test and are removed 
 from __future__ import annotations
 
 import os
-import subprocess
-import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import pytest
-from conftest import free_port, saved
-from fake_threads import ACCOUNT, TOKEN
-from pydantic import SecretStr
+from conftest import saved, wait_until
 
 from threads_pipeline import cli, schedule, switch
 from threads_pipeline.database import Database, time_zone
@@ -23,9 +18,6 @@ from threads_pipeline.home import Home, SetupError
 from threads_pipeline.new_posts import State
 from threads_pipeline.recorder import only_one
 from threads_pipeline.runs import finished_runs
-
-TESTS = Path(__file__).parent
-dagster_is_on = Database.dagster_is_on
 
 
 @pytest.fixture
@@ -36,48 +28,6 @@ def macos(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(schedule, "turn_off", lambda: asked.append("off"))
     monkeypatch.setattr(schedule, "is_on", lambda: asked[-1] == "on")
     return asked
-
-
-@pytest.fixture
-def containers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Database]:
-    monkeypatch.setattr(Database, "dagster_is_on", dagster_is_on)
-    monkeypatch.setenv("TESTS_FOLDER", str(TESTS))
-    home = Home(tmp_path / "private folder")
-    home.create()
-    home.save_account(ACCOUNT)
-    home.save_token(SecretStr(TOKEN))
-    source = tmp_path / "source"
-    source.mkdir()
-    subprocess.run(
-        [
-            "/bin/cp",
-            "-R",
-            *("src", "docker", "README.md", "pyproject.toml", "uv.lock"),
-            str(source),
-        ],
-        cwd=TESTS.parent,
-        check=True,
-    )
-    (source / "COMMIT").write_text("test")
-    database = Database(
-        home,
-        free_port(),
-        project=f"threads-pipeline-test-switch-{os.getpid()}",
-        web_port=free_port(),
-        source=source,
-        more_files=(TESTS / "in_container" / "compose.yaml",),
-    )
-    try:
-        yield database
-    finally:
-        database._compose("down", "--volumes", "--rmi", "local", "--timeout", "3")
-
-
-def wait_until(done: Callable[[], bool], seconds: int = 120) -> None:
-    end = time.monotonic() + seconds
-    while not done():
-        assert time.monotonic() < end, "It took too long"
-        time.sleep(1)
 
 
 def test_the_switch_and_back(

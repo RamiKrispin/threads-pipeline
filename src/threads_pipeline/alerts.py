@@ -1,0 +1,169 @@
+"""Tells you about problems: once when one starts, once a day while it lasts, and when it ends.
+
+- Every problem is written to `logs/alerts.log`, and `status` shows those that are open.
+- With `alert_email` in the settings, they are also sent by email.
+- With `heartbeat_url`, an outside service is asked every hour while all is well. It alerts you
+  when that stops: the Mac is off, Docker has stopped, or a problem could not be sent by email.
+
+No message contains a stat, the token or the name of the account.
+"""
+
+from __future__ import annotations
+
+import json
+import smtplib
+import ssl
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from email.message import EmailMessage
+from typing import Any
+
+import certifi
+import httpx
+
+from .home import Home, Settings, SetupError, write_safely
+from .runs import to_json
+
+REMIND_EVERY = timedelta(days=1)
+
+
+@dataclass(frozen=True)
+class Finding:
+    """The result of one check."""
+
+    check: str
+    passed: bool | None
+    """None when it could not be checked now. A problem that is open then stays open."""
+    text: str = ""
+    """What is wrong and what to do, without private values."""
+    details: dict[str, Any] = field(default_factory=dict)
+    """More for the web page of Dagster, which only answers on this computer."""
+
+
+@dataclass
+class Problem:
+    text: str
+    since: datetime
+    sent_at: datetime | None = None
+    ended_at: datetime | None = None
+    """Set when it is over, until that was sent as well."""
+
+
+def load(home: Home) -> dict[str, Problem]:
+    """The problems that are open, by check."""
+    try:
+        saved = json.loads(home.alerts_file.read_text("utf-8"))
+        return {
+            check: Problem(
+                problem["text"],
+                datetime.fromisoformat(problem["since"]),
+                _moment(problem["sent_at"]),
+                _moment(problem["ended_at"]),
+            )
+            for check, problem in saved.items()
+        }
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        return {}
+
+
+def _moment(saved: str | None) -> datetime | None:
+    return datetime.fromisoformat(saved) if saved else None
+
+
+def report(home: Home, settings: Settings, findings: Iterable[Finding], now: datetime) -> bool:
+    """Send what is new. True when no open problem is still untold."""
+    problems = load(home)
+    for finding in findings:
+        known = problems.get(finding.check)
+        if finding.passed is False:
+            if known is None or known.ended_at:
+                # One that comes back before its end was sent goes on as the same problem.
+                since, sent_at = (known.since, known.sent_at) if known else (now, None)
+                problems[finding.check] = Problem(finding.text, since, sent_at)
+                _log(home, now, f"PROBLEM {finding.check}: {finding.text}")
+            else:
+                known.text = finding.text
+        elif finding.passed and known and not known.ended_at:
+            _log(home, now, f"OVER {finding.check}")
+            if known.sent_at:
+                known.ended_at = now
+            else:
+                del problems[finding.check]
+
+    def is_due(problem: Problem) -> bool:
+        return problem.sent_at is None or now - problem.sent_at >= REMIND_EVERY
+
+    is_open = {check: p for check, p in problems.items() if not p.ended_at}
+    over = [check for check, p in problems.items() if p.ended_at]
+    if settings.alert_email and (over or any(map(is_due, is_open.values()))):
+        try:
+            send_mail(home, settings, _subject(is_open), _body(settings, is_open, over))
+        except (OSError, smtplib.SMTPException, SetupError) as err:
+            _log(home, now, f"The email could not be sent: {type(err).__name__}")
+        else:
+            for problem in is_open.values():
+                problem.sent_at = now
+            for check in over:
+                del problems[check]
+    write_safely(
+        home.alerts_file, to_json({check: vars(problem) for check, problem in problems.items()})
+    )
+    return all(problem.sent_at for problem in is_open.values())
+
+
+def _subject(is_open: dict[str, Problem]) -> str:
+    number = len(is_open)
+    if not number:
+        return "Threads pipeline: all is well again"
+    return f"Threads pipeline: {number} problem{'s' if number > 1 else ''}"
+
+
+def _body(settings: Settings, is_open: dict[str, Problem], over: list[str]) -> str:
+    lines = [
+        f"- {problem.text} (since {problem.since.astimezone(settings.zone):%B %d, %H:%M})"
+        for problem in is_open.values()
+    ]
+    if over:
+        lines += ["", f"Over: {', '.join(check.replace('_', ' ') for check in over)}"]
+    lines += ["", f"The runs, on the Mac: http://127.0.0.1:{settings.web_port}"]
+    return "\n".join(lines).strip() + "\n"
+
+
+def send_mail(home: Home, settings: Settings, subject: str, body: str) -> None:
+    message = EmailMessage()
+    message["Subject"] = subject
+    message["To"] = settings.alert_email
+    user = settings.mail_user or settings.alert_email
+    message["From"] = user if "@" in user else settings.alert_email
+    message.set_content(body)
+    password = home.secret(home.mail_password_file)
+    encryption = ssl.create_default_context(cafile=certifi.where())
+    where = settings.mail_server, settings.mail_port
+    server: smtplib.SMTP
+    if settings.mail_port == 465:
+        server = smtplib.SMTP_SSL(*where, timeout=30, context=encryption)
+    else:
+        server = smtplib.SMTP(*where, timeout=30)
+    with server:
+        if settings.mail_port != 465:
+            server.starttls(context=encryption)  # raises when the server has no encryption
+        server.login(user, password.get_secret_value())
+        server.send_message(message)
+
+
+def send_heartbeat(settings: Settings, http_transport: httpx.BaseTransport | None = None) -> bool:
+    """Only the address is asked. Nothing else is sent."""
+    if not settings.heartbeat_url:
+        return False
+    try:
+        transport = http_transport or httpx.HTTPTransport()
+        with httpx.Client(transport=transport, timeout=20) as client:
+            return client.get(settings.heartbeat_url).is_success
+    except httpx.HTTPError:
+        return False
+
+
+def _log(home: Home, now: datetime, line: str) -> None:
+    with (home.logs / "alerts.log").open("a", encoding="utf-8") as file:
+        file.write(f"{now.isoformat(timespec='seconds')} {line}\n")

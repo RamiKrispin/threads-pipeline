@@ -1,10 +1,12 @@
-"""The commands: setup, record, status, schedule, dagster, load, import-notebooks and database."""
+"""The commands: setup, record, status, token, alerts, schedule, dagster, load, import-notebooks and
+database."""
 
 from __future__ import annotations
 
 import argparse
 import logging
 import os
+import smtplib
 import sys
 import time
 from collections.abc import Callable
@@ -17,13 +19,14 @@ import httpx
 from pydantic import SecretStr
 from threads_analytics import ThreadsClient, ThreadsError
 
-from . import loader, schedule, switch
+from . import alerts, backups, loader, schedule, switch
 from .database import Database, migrate
-from .home import HOME_VARIABLE, Home, SetupError
+from .home import HOME_VARIABLE, Home, SetupError, write_safely
 from .new_posts import State
 from .notebooks import NOTEBOOK_FOLDER, import_notebooks
 from .recorder import AlreadyRunningError, describe, only_one, record
 from .runs import OVERDUE_AFTER, finished_runs, interrupted_runs, is_due, last_slot, missed_days
+from .tokens import Tokens, TokenState
 
 TOKEN_VARIABLE = "THREADS_API_KEY"  # noqa: S105 - a variable name, not a token
 
@@ -59,7 +62,11 @@ def main(
         if options.command == "status":
             return _status(home, database, clock())
         if options.command == "database":
-            return _database(home, database, options.action, clock)
+            return _database(home, database, options, clock)
+        if options.command == "token":
+            return _token(Tokens(home, settings, clock, http_transport, sleep), options.action)
+        if options.command == "alerts":
+            return _alerts(home, options.action, http_transport)
         if options.command == "import-notebooks":
             folder = import_notebooks(home, settings, options.folder, clock())
             print(f"Saved in {folder}" if folder else "These files were imported before.")
@@ -93,7 +100,12 @@ def _parser() -> argparse.ArgumentParser:
         "folder", nargs="?", type=Path, default=NOTEBOOK_FOLDER, help=f"default: {NOTEBOOK_FOLDER}"
     )
     data = commands.add_parser("database", help="start, stop, check or rebuild the database")
-    data.add_argument("action", choices=["start", "stop", "status", "rebuild"])
+    data.add_argument("action", choices=["start", "stop", "status", "rebuild", "backup", "restore"])
+    data.add_argument("file", nargs="?", type=Path, help="for restore. Default: the latest backup")
+    token = commands.add_parser("token", help="ask Threads about the token, or renew it")
+    token.add_argument("action", choices=["check", "renew"])
+    alert = commands.add_parser("alerts", help="choose where alerts go, or send a test")
+    alert.add_argument("action", choices=["setup", "test"])
     dagster = commands.add_parser(
         "dagster", help="let Dagster record instead of the macOS schedule, or go back"
     )
@@ -229,7 +241,57 @@ def _schedule(home: Home, database: Database, action: str) -> int:
     return 0
 
 
-def _database(home: Home, database: Database, action: str, clock: Callable[[], datetime]) -> int:
+def _token(tokens: Tokens, action: str) -> int:
+    state = tokens.renew() if action == "renew" else tokens.check()
+    print("The token was renewed." if action == "renew" else "The token works.")
+    if state.expires_at:
+        print(f"It ends on {state.expires_at.astimezone(tokens.settings.zone):%Y-%m-%d %H:%M %Z}.")
+    if state.failed:
+        print(f"The last renewal failed: {state.failed}", file=sys.stderr)
+    return 1 if state.failed else 0
+
+
+def _alerts(home: Home, action: str, http_transport: httpx.BaseTransport | None) -> int:
+    settings = home.settings()
+    if action == "setup":
+        print("Press Enter to keep what is there, or type a minus sign to remove it.")
+        chosen = {}
+        for name, question, now in (
+            ("alert_email", "Send alerts to this email address", settings.alert_email),
+            ("mail_server", "Mail server that sends them", settings.mail_server),
+            ("heartbeat_url", "Address of the heartbeat service", settings.heartbeat_url),
+        ):
+            answer = input(f"{question} [{now or 'none'}]: ").strip()
+            chosen[name] = "" if answer == "-" else answer or now
+        home.change_settings(**chosen)
+        settings = home.settings()
+        if settings.alert_email and (password := getpass("Mail password (it stays hidden): ")):
+            write_safely(home.mail_password_file, password.strip())
+        print("Saved. To try it, run: threads-pipeline alerts test")
+        return 0
+    if not settings.alert_email and not settings.heartbeat_url:
+        raise SetupError("Alerts go nowhere yet. Run: threads-pipeline alerts setup")
+    worked = True
+    if settings.alert_email:
+        try:
+            alerts.send_mail(home, settings, "Threads pipeline: test", "Alerts arrive here.\n")
+            print("The email was sent.")
+        except (OSError, smtplib.SMTPException) as err:
+            print(f"The email could not be sent: {type(err).__name__}", file=sys.stderr)
+            worked = False
+    if settings.heartbeat_url:
+        answered = alerts.send_heartbeat(settings, http_transport)
+        print("The heartbeat service answered." if answered else "The heartbeat did not arrive.")
+        worked &= answered
+    return 0 if worked else 1
+
+
+def _database(
+    home: Home, database: Database, options: argparse.Namespace, clock: Callable[[], datetime]
+) -> int:
+    action = options.action
+    if options.file and action != "restore":
+        raise SetupError("A file is only for: database restore")
     if action == "start":
         database.start()
         with database.connect(write=True) as connection:
@@ -240,6 +302,15 @@ def _database(home: Home, database: Database, action: str, clock: Callable[[], d
             raise SetupError("Dagster needs the database. First run: dagster off")
         database.stop()
         print("The database has stopped. Its data is kept.")
+    elif action == "backup":
+        print(f"Saved and tested: {backups.take(home, database, clock())}")
+    elif action == "restore":
+        if database.dagster_is_on():
+            raise SetupError("Dagster uses the database. First run: dagster off")
+        account_id = home.settings().account_id
+        file, report = backups.restore(home, database, options.file, account_id, clock())
+        print(f"Restored {file.name}. The database from before is kept as threads_before_restore.")
+        return _show(report)
     elif action == "rebuild":
         with database.connect(write=True) as connection:
             report = loader.rebuild(connection, home, home.settings().account_id, clock())
@@ -296,8 +367,10 @@ def _status(home: Home, database: Database, now: datetime) -> int:
     print(f"Recorded by:      {' and '.join(recorders) or 'nothing. RECORDING IS OFF'}")
     print(f"Daily reading at: {settings.daily_at:%H:%M}")
     print(f"Last complete:    {shown(last.started_at) if last else 'none yet'}")
-    if last and (end := last.info.get("token_expires_at")):
-        ends = datetime.fromisoformat(end)
+    known = TokenState.load(home).expires_at
+    if known is None and last and (end := last.info.get("token_expires_at")):
+        known = datetime.fromisoformat(end)
+    if ends := known:
         print(f"Token ends:       {shown(ends)}, in {(ends - now).days} days")
     since = last_slot(now, settings)
     today = [run for run in runs if run.started_at >= since]
@@ -312,9 +385,14 @@ def _status(home: Home, database: Database, now: datetime) -> int:
     interrupted = interrupted_runs(home.raw) + interrupted_runs(home.new_posts, by_day=True)
     if interrupted:
         print(f"Interrupted:      {len(interrupted)}")
+    saved = backups.all_backups(home)
+    print(f"Last backup:      {shown(backups.taken_at(saved[-1])) if saved else 'none yet'}")
     if overdue:
         print("OVERDUE: there is no complete reading from the last 26 hours.")
-    return 1 if overdue else 0
+    problems = [problem for problem in alerts.load(home).values() if not problem.ended_at]
+    for problem in problems:
+        print(f"PROBLEM since {shown(problem.since)}: {problem.text}")
+    return 1 if overdue or problems else 0
 
 
 if __name__ == "__main__":

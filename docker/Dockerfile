@@ -10,7 +10,14 @@ COPY src src
 RUN uv sync --locked --no-dev --group dagster --no-editable
 COPY COMMIT /app/COMMIT
 
+FROM postgres:18.7-trixie AS database
+
 FROM python:3.13-slim-trixie
+# The programs for backups, in the version of the database and from the same source.
+COPY --from=database /usr/local/share/keyrings/postgres.gpg.asc /usr/local/share/keyrings/
+COPY --from=database /etc/apt/sources.list.d/pgdg.list /etc/apt/sources.list.d/
+RUN apt-get update && apt-get install --yes --no-install-recommends postgresql-client-18 \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=build /app /app
 COPY docker/dagster.yaml docker/workspace.yaml /dagster/
 # The containers run as you, so that new files in the private folder are yours.

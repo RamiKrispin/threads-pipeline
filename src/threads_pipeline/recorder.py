@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from pydantic import SecretStr
 from threads_analytics import (
     AuthenticationError,
     FollowerCount,
@@ -142,11 +143,12 @@ def open_account(
     clock: Callable[[], datetime],
     http_transport: httpx.BaseTransport | None,
     sleep: Callable[[float], None],
+    token: SecretStr | None = None,
 ) -> Iterator[tuple[ThreadsClient, CapturingTransport]]:
     """A connection to Threads, once the token is proven to belong to the confirmed account."""
     if not settings.account_id:
         raise SetupError("No account is confirmed yet. Run: threads-pipeline setup")
-    token = home.token()
+    token = token or home.token()
     capture = CapturingTransport(token, clock, http_transport)
     client = ThreadsClient(
         token,
