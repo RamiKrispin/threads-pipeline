@@ -179,6 +179,8 @@ def containers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Data
         check=True,
     )
     (source / "COMMIT").write_text("test")
+    # install.sh makes every file in the private folder readable only by you, also these.
+    subprocess.run(["/bin/chmod", "-R", "go=", str(source)], check=True)
     database = Database(
         home,
         free_port(),
