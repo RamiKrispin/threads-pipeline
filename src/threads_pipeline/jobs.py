@@ -4,7 +4,9 @@
 |---|---|
 | `daily` | When the reading of the day is missing, checked every minute |
 | `new_posts` | When a new post is due, or every 15 minutes to look for new ones |
-| `hourly_kpis` | Every hour |
+| `hourly_kpis` | Every hour. Also loads what an incomplete reading left |
+| `nightly_backup` | When there is no backup since 03:15 |
+| `health` | Every hour. Runs the checks, renews the token and sends the alerts |
 | `old_runs` | Every night. Removes Dagster's own logs after 30 days, never a reading |
 
 A run that is started twice does no harm: each step checks again whether there is work.
@@ -19,10 +21,14 @@ from datetime import UTC, datetime, timedelta
 
 import dagster as dg
 import httpx
+from dagster._core.definitions.unresolved_asset_job_definition import (
+    UnresolvedAssetJobDefinition,
+)
 
+from . import alerts, backups, loader
+from . import health as checks
 from . import kpis as kpi_tables
-from . import loader
-from .database import Database, migrate
+from .database import Database, has_tables, migrate
 from .home import Home
 from .new_posts import State, record_new_posts
 from .recorder import Result, describe, only_one, record
@@ -30,12 +36,18 @@ from .runs import is_due
 
 EVERY = 60
 """Seconds between two checks for work."""
-AFTER_FAILURE = {"daily": timedelta(hours=1), "new_posts": timedelta(minutes=14)}
+AFTER_FAILURE = {
+    "daily": timedelta(hours=1),
+    "new_posts": timedelta(minutes=14),
+    "nightly_backup": timedelta(hours=1),
+}
 """How long to wait before trying again. An incomplete daily reading is repeated twice a day."""
 _STARTED = datetime.now(UTC)
 """Failures before the container started don't count: something was probably corrected."""
 STUCK_AFTER = timedelta(hours=1)
 KEEP_RUNS = timedelta(days=30)
+SETTLE = timedelta(minutes=15)
+"""After a start, the jobs first catch up. Checking earlier would report what is being solved."""
 _FINISHED = [
     dg.DagsterRunStatus.SUCCESS,
     dg.DagsterRunStatus.FAILURE,
@@ -61,6 +73,10 @@ class Pipeline:
     def in_container(cls) -> "Pipeline":
         home = Home.find()
         return cls(home, Database(home, port=5432, host="postgres"))
+
+    def has_readings(self) -> bool:
+        with self.database.connect() as connection:
+            return has_tables(connection)
 
 
 @contextmanager
@@ -191,6 +207,60 @@ def kpis(pipeline: dg.ResourceParam[Pipeline]) -> dg.MaterializeResult[None]:
     return dg.MaterializeResult()
 
 
+@dg.asset(
+    group_name="database",
+    deps=[loaded_readings],
+    retry_policy=_try_again,
+    description="A copy of the database in backups/, restored once to prove that it works.",
+)
+def backup(pipeline: dg.ResourceParam[Pipeline]) -> dg.MaterializeResult[None]:
+    with _private_errors(retry=True):
+        file = backups.take(pipeline.home, pipeline.database, pipeline.clock())
+        kept = len(backups.all_backups(pipeline.home))
+    return dg.MaterializeResult(
+        metadata={"file": file.name, "bytes": file.stat().st_size, "backups": kept}
+    )
+
+
+@dg.multi_asset_check(
+    specs=[
+        dg.AssetCheckSpec(name, asset=check.asset, description=check.description)
+        for name, check in checks.CHECKS.items()
+    ]
+)
+def health_checks(
+    context: dg.AssetCheckExecutionContext, pipeline: dg.ResourceParam[Pipeline]
+) -> Iterator[dg.AssetCheckResult]:
+    """The alerts are sent here, so that a failure of a later step can't stop them."""
+    with _private_errors(retry=False):
+        home, settings = pipeline.home, pipeline.home.settings()
+        home.create()
+        found = checks.examine(
+            home,
+            pipeline.database,
+            clock=pipeline.clock,
+            http_transport=pipeline.http_transport,
+            sleep=pipeline.sleep,
+        )
+        important = [finding for finding in found if checks.CHECKS[finding.check].alert]
+        if not alerts.report(home, settings, important, pipeline.clock()):
+            context.log.warning("There are problems that were not sent by email.")
+        elif settings.heartbeat_url and not alerts.send_heartbeat(
+            settings, pipeline.http_transport
+        ):
+            context.log.warning("The heartbeat service did not answer.")
+    for finding in found:
+        certain = finding.passed is False and checks.CHECKS[finding.check].alert
+        yield dg.AssetCheckResult(
+            check_name=finding.check,
+            asset_key=checks.CHECKS[finding.check].asset,
+            passed=finding.passed is True,
+            severity=dg.AssetCheckSeverity.ERROR if certain else dg.AssetCheckSeverity.WARN,
+            description=finding.text or ("Not checked." if finding.passed is None else None),
+            metadata=finding.details,
+        )
+
+
 @dg.op
 def remove_old_runs(context: dg.OpExecutionContext) -> None:
     old = context.instance.get_run_records(
@@ -208,9 +278,20 @@ def old_runs() -> None:
 
 
 _limit = {"dagster/max_runtime": "1800"}
-daily = dg.define_asset_job("daily", [daily_reading, loaded_readings, kpis], tags=_limit)
-new_posts = dg.define_asset_job("new_posts", [new_post_readings, loaded_readings], tags=_limit)
-hourly_kpis = dg.define_asset_job("hourly_kpis", [kpis], tags=_limit)
+
+
+def _job(name: str, *assets: dg.AssetsDefinition) -> UnresolvedAssetJobDefinition:
+    """Without the checks, which run together in the job `health`."""
+    chosen = dg.AssetSelection.assets(*assets).without_checks()
+    return dg.define_asset_job(name, chosen, tags=_limit)
+
+
+daily = _job("daily", daily_reading, loaded_readings, kpis)
+new_posts = _job("new_posts", new_post_readings, loaded_readings)
+# Loads as well, because a job stops before loading when its reading is incomplete.
+hourly_kpis = _job("hourly_kpis", loaded_readings, kpis)
+nightly_backup = _job("nightly_backup", backup)
+health = dg.define_asset_job("health", dg.AssetSelection.checks(health_checks), tags=_limit)
 
 
 def _should_wait(context: dg.SensorEvaluationContext, job: str) -> str | None:
@@ -253,15 +334,43 @@ def new_posts_are_due(
     return dg.RunRequest()
 
 
+@dg.sensor(
+    job=nightly_backup,
+    minimum_interval_seconds=EVERY,
+    default_status=dg.DefaultSensorStatus.RUNNING,
+)
+def backup_is_due(
+    context: dg.SensorEvaluationContext, pipeline: dg.ResourceParam[Pipeline]
+) -> dg.RunRequest | dg.SkipReason:
+    if not backups.is_due(pipeline.home, pipeline.clock(), pipeline.home.settings()):
+        return dg.SkipReason("There is a backup of last night.")
+    if not pipeline.has_readings():
+        return dg.SkipReason("There is nothing to back up yet.")
+    if wait := _should_wait(context, "nightly_backup"):
+        return dg.SkipReason(wait)
+    return dg.RunRequest()
+
+
+def has_settled() -> bool:
+    return datetime.now(UTC) - _STARTED >= SETTLE
+
+
 def definitions(pipeline: Pipeline) -> dg.Definitions:
     running = dg.DefaultScheduleStatus.RUNNING
     return dg.Definitions(
-        assets=[daily_reading, new_post_readings, loaded_readings, kpis],
-        jobs=[daily, new_posts, hourly_kpis, old_runs],
-        sensors=[daily_is_due, new_posts_are_due],
+        assets=[daily_reading, new_post_readings, loaded_readings, kpis, backup],
+        asset_checks=[health_checks],
+        jobs=[daily, new_posts, hourly_kpis, nightly_backup, health, old_runs],
+        sensors=[daily_is_due, new_posts_are_due, backup_is_due],
         schedules=[
             dg.ScheduleDefinition(
                 job=hourly_kpis, cron_schedule="7 * * * *", default_status=running
+            ),
+            dg.ScheduleDefinition(
+                job=health,
+                cron_schedule="22 * * * *",
+                default_status=running,
+                should_execute=lambda _: has_settled(),
             ),
             dg.ScheduleDefinition(job=old_runs, cron_schedule="37 3 * * *", default_status=running),
         ],

@@ -2122,6 +2122,7 @@ name = "threads-pipeline"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "certifi" },
     { name = "httpx" },
     { name = "psycopg", extra = ["binary"] },
     { name = "threads-analytics" },
@@ -2144,6 +2145,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "certifi" },
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3,<4" },
     { name = "threads-analytics", git = "https://github.com/RamiKrispin/ThreadLens?subdirectory=sdk&rev=6949e28d1cade5584788061ddd25926812d9301f" },

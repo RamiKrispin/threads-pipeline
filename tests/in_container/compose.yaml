@@ -3,8 +3,10 @@ services:
   code:
     environment:
       PYTHONPATH: /tests/in_container
-    extra_hosts: # a second safeguard: the real Threads can't be reached
+    extra_hosts: # a second safeguard: nothing real can be reached
       - "graph.threads.com:127.0.0.1"
       - "graph.threads.net:127.0.0.1"
+      - "heartbeat.example:127.0.0.1"
+      - "smtp.gmail.com:127.0.0.1"
     volumes:
       - ${TESTS_FOLDER:?}:/tests:ro

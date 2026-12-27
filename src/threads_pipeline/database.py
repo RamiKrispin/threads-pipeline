@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from importlib.resources import as_file, files
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import psycopg
 from psycopg import sql
@@ -78,7 +78,52 @@ class Database:
             return False
         return set(DAGSTER) <= set(running.split())
 
-    def _compose(self, *arguments: str) -> str:
+    def dump(self, file: Path) -> None:
+        """Copy the whole database to a file, in the format of `pg_restore`."""
+        with file.open("wb") as output:
+            self._postgres_tool("pg_dump", "--format=custom", "--dbname=threads", output=output)
+            os.fsync(output.fileno())
+
+    def restore(self, file: Path, name: str) -> None:
+        """Fill the empty database `name` from a file."""
+        with file.open("rb") as content:
+            self._postgres_tool(
+                "pg_restore", "--exit-on-error", "--no-owner", f"--dbname={name}", content=content
+            )
+
+    def _postgres_tool(
+        self,
+        *command: str,
+        content: IO[bytes] | None = None,
+        output: IO[bytes] | None = None,
+    ) -> None:
+        """The image of Dagster has these programs. From the Mac, those of Postgres are used."""
+        if self.host == "127.0.0.1":
+            arguments = [command[0], "--username=threads", *command[1:]]
+            self._compose("exec", "-T", "postgres", *arguments, content=content, output=output)
+            return
+        done = subprocess.run(  # noqa: S603 - fixed programs, no shell
+            [
+                command[0],
+                f"--host={self.host}",
+                f"--port={self.port}",
+                "--username=threads",
+                *command[1:],
+            ],
+            env={**os.environ, "PGPASSWORD": self.home.database_password_file.read_text("utf-8")},
+            stdin=content if content is not None else subprocess.DEVNULL,
+            stdout=output if output is not None else subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,  # it could show rows
+        )
+        if done.returncode != 0:
+            raise SetupError(f"{command[0]} failed.")
+
+    def _compose(
+        self,
+        *arguments: str,
+        content: IO[bytes] | None = None,
+        output: IO[bytes] | None = None,
+    ) -> str:
         docker = shutil.which("docker") or shutil.which("docker", path="/usr/local/bin")
         if docker is None:
             raise SetupError("Docker was not found. Install Docker Desktop and open it once.")
@@ -97,17 +142,19 @@ class Database:
             done = subprocess.run(  # noqa: S603 - fixed arguments, no shell
                 [docker, "compose", *chosen, "-p", self.project, *arguments],
                 env=environment,
-                capture_output=True,
+                stdin=content if content is not None else subprocess.DEVNULL,
+                stdout=output if output is not None else subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
             )
         if done.returncode != 0:
             raise SetupError(
                 f"Docker could not do this. Is it running?\n{done.stderr.strip()[-3000:]}"
             )
-        return done.stdout
+        return done.stdout or ""
 
     @contextmanager
-    def connect(self, *, write: bool = False) -> Iterator[Connection]:
+    def connect(self, name: str = "threads", *, write: bool = False) -> Iterator[Connection]:
         """A connection with times in UTC. Only one that writes can be open at a time."""
         if not self.home.database_password_file.is_file():
             raise SetupError("There is no database yet. Run: threads-pipeline database start")
@@ -116,7 +163,7 @@ class Database:
                 host=self.host,
                 port=self.port,
                 user="threads",
-                dbname="threads",
+                dbname=name,
                 password=self.home.database_password_file.read_text("utf-8"),
                 options="-c timezone=UTC",
                 connect_timeout=10,

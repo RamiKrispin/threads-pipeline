@@ -88,6 +88,15 @@ The SDK compares posts at fixed ages, using the first reading at or after the ag
 - **Keep the app secret out of the pipeline.** It is needed only when a new token is created by hand.
 - **Raw readings, database files, backups and logs** stay in the private folder, outside this repository.
 
+## Checks, alerts and backups
+
+- **Bad rows are stopped when they are loaded.** The hourly checks therefore don't block the KPIs: one bad row must not stop the rest.
+- **A check that can't be made changes nothing.** Without a network, a rejected token stays an open problem.
+- **The checks wait 15 minutes after a start,** so that catching up is not reported as a problem.
+- **The heartbeat means "all is well, or you were told".** It stops when a check fails to run or an alert can't be sent.
+- **An hourly heartbeat instead of a daily one** shows within hours that the Mac is off.
+- **Dagster's own database is not in the backup.** It holds only logs of runs.
+
 ## Tests worth keeping
 
 All of these use made-up data and need no token.

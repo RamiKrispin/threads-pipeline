@@ -3,71 +3,31 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import dagster as dg
 import pytest
-from conftest import readings, saved
+from conftest import Dagster, readings, saved
 from fake_threads import TOKEN, USERNAME, FakeThreads, error
 
 from threads_pipeline import jobs
 from threads_pipeline.container import close_stopped_runs
-from threads_pipeline.database import Database
 from threads_pipeline.home import Home
-from threads_pipeline.jobs import Pipeline
 from threads_pipeline.recorder import only_one, record
 from threads_pipeline.runs import finished_runs
-
-
-@pytest.fixture
-def pipeline(api: FakeThreads, home: Home, database: Database) -> Pipeline:
-    return Pipeline(home, database, api.clock, api.http, lambda _: None)
-
-
-@pytest.fixture
-def instance() -> Iterator[dg.DagsterInstance]:
-    with dg.DagsterInstance.ephemeral() as instance:
-        yield instance
-
-
-class Dagster:
-    def __init__(self, pipeline: Pipeline, instance: dg.DagsterInstance) -> None:
-        self.defs = jobs.definitions(pipeline)
-        self.pipeline, self.instance = pipeline, instance
-
-    def run(self, job: str) -> dg.ExecuteInProcessResult:
-        return self.defs.resolve_job_def(job).execute_in_process(
-            instance=self.instance, raise_on_error=False
-        )
-
-    def check(self, sensor: dg.SensorDefinition) -> dg.RunRequest | str:
-        """What the sensor asks for, or why it does nothing."""
-        context = dg.build_sensor_context(
-            instance=self.instance, resources={"pipeline": self.pipeline}
-        )
-        result: Any = sensor(context)
-        return result if isinstance(result, dg.RunRequest) else str(result.skip_message)
-
-    def number(self, table: str) -> int:
-        with self.pipeline.database.connect() as connection:
-            row = connection.execute(f"select count(*) as n from {table}").fetchone()  # noqa: S608
-            assert row
-            return int(row["n"])
-
-
-@pytest.fixture
-def dagster(pipeline: Pipeline, instance: dg.DagsterInstance) -> Dagster:
-    return Dagster(pipeline, instance)
 
 
 def test_everything_starts_by_itself(dagster: Dagster) -> None:
     dg.Definitions.validate_loadable(dagster.defs)
     repository = dagster.defs.get_repository_def()
-    assert {s.name for s in repository.sensor_defs} == {"daily_is_due", "new_posts_are_due"}
+    assert {s.name for s in repository.sensor_defs} == {
+        "daily_is_due",
+        "new_posts_are_due",
+        "backup_is_due",
+    }
     assert all(s.default_status.value == "RUNNING" for s in repository.sensor_defs)
-    assert {s.job_name for s in repository.schedule_defs} == {"hourly_kpis", "old_runs"}
+    assert {s.job_name for s in repository.schedule_defs} == {"hourly_kpis", "health", "old_runs"}
     assert all(s.default_status.value == "RUNNING" for s in repository.schedule_defs)
 
 

@@ -4,20 +4,26 @@ import json
 import os
 import shutil
 import socket
+import subprocess
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+import dagster as dg
 import pytest
-from fake_threads import ACCOUNT, TOKEN, FakeThreads
+from fake_threads import ACCOUNT, HEARTBEAT_HOST, TOKEN, FakeThreads
 from pydantic import SecretStr
 
-from threads_pipeline import cli, schedule
+from threads_pipeline import cli, jobs, schedule
 from threads_pipeline.database import Database, drop_everything
 from threads_pipeline.home import Home
+from threads_pipeline.jobs import Pipeline
 from threads_pipeline.runs import Run, finished_runs
 
 Command = Callable[..., int]
+TESTS = Path(__file__).parent
+dagster_is_on = Database.dagster_is_on
 
 
 @pytest.fixture(autouse=True)
@@ -109,6 +115,128 @@ def command(api: FakeThreads, home: Home, database: Database) -> Command:
         )
 
     return command
+
+
+@pytest.fixture
+def pipeline(api: FakeThreads, home: Home, database: Database) -> Pipeline:
+    return Pipeline(home, database, api.clock, api.http, lambda _: None)
+
+
+@pytest.fixture
+def instance() -> Iterator[dg.DagsterInstance]:
+    with dg.DagsterInstance.ephemeral() as instance:
+        yield instance
+
+
+class Dagster:
+    def __init__(self, pipeline: Pipeline, instance: dg.DagsterInstance) -> None:
+        self.defs = jobs.definitions(pipeline)
+        self.pipeline, self.instance = pipeline, instance
+
+    def run(self, job: str) -> dg.ExecuteInProcessResult:
+        return self.defs.resolve_job_def(job).execute_in_process(
+            instance=self.instance, raise_on_error=False
+        )
+
+    def check(self, sensor: dg.SensorDefinition) -> dg.RunRequest | str:
+        """What the sensor asks for, or why it does nothing."""
+        context = dg.build_sensor_context(
+            instance=self.instance, resources={"pipeline": self.pipeline}
+        )
+        result: Any = sensor(context)
+        return result if isinstance(result, dg.RunRequest) else str(result.skip_message)
+
+    def number(self, table: str) -> int:
+        with self.pipeline.database.connect() as connection:
+            row = connection.execute(f"select count(*) as n from {table}").fetchone()  # noqa: S608
+            assert row
+            return int(row["n"])
+
+
+@pytest.fixture
+def dagster(pipeline: Pipeline, instance: dg.DagsterInstance) -> Dagster:
+    return Dagster(pipeline, instance)
+
+
+@pytest.fixture
+def containers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Database]:
+    monkeypatch.setattr(Database, "dagster_is_on", dagster_is_on)
+    monkeypatch.setenv("TESTS_FOLDER", str(TESTS))
+    home = Home(tmp_path / "private folder")
+    home.create()
+    home.save_account(ACCOUNT)
+    home.save_token(SecretStr(TOKEN))
+    source = tmp_path / "source"
+    source.mkdir()
+    subprocess.run(
+        [
+            "/bin/cp",
+            "-R",
+            *("src", "docker", "README.md", "pyproject.toml", "uv.lock"),
+            str(source),
+        ],
+        cwd=TESTS.parent,
+        check=True,
+    )
+    (source / "COMMIT").write_text("test")
+    database = Database(
+        home,
+        free_port(),
+        project=f"threads-pipeline-test-switch-{os.getpid()}",
+        web_port=free_port(),
+        source=source,
+        more_files=(TESTS / "in_container" / "compose.yaml",),
+    )
+    try:
+        yield database
+    finally:
+        database._compose("down", "--volumes", "--rmi", "local", "--timeout", "3")
+
+
+def wait_until(done: Callable[[], bool], seconds: int = 120) -> None:
+    end = time.monotonic() + seconds
+    while not done():
+        assert time.monotonic() < end, "It took too long"
+        time.sleep(1)
+
+
+class Mail:
+    """The mail server. What arrives is in `sent`, as subject and text."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, str]] = []
+        self.down = False
+
+    def __call__(self, *_: Any, **__: Any) -> Mail:
+        if self.down:
+            raise OSError("no network")
+        return self
+
+    def __enter__(self) -> Mail:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        pass
+
+    def login(self, user: str, password: str) -> None:
+        assert (user, password) == ("me@example.com", "mail-password")
+
+    def send_message(self, message: Any) -> None:
+        assert message["To"] == "me@example.com"
+        self.sent.append((message["Subject"], message.get_content()))
+
+
+@pytest.fixture
+def mail(home: Home, monkeypatch: pytest.MonkeyPatch) -> Mail:
+    """Alerts go to a simulated mail server and heartbeat service."""
+    home.change_settings(
+        alert_email="me@example.com", heartbeat_url=f"https://{HEARTBEAT_HOST}/example"
+    )
+    home.mail_password_file.touch(0o600)
+    home.mail_password_file.write_text("mail-password")
+    mail = Mail()
+    monkeypatch.setattr("smtplib.SMTP_SSL", mail)
+    return mail
 
 
 def saved(home: Home) -> list[Run]:

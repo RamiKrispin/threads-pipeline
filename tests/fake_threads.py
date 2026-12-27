@@ -12,6 +12,7 @@ ACCOUNT = "100"
 USERNAME = "example_author"
 TOKEN = "THfake/made+up=token&1234567890"
 """Includes characters that change when they are put in a URL."""
+HEARTBEAT_HOST = "heartbeat.example"
 START = datetime(2026, 3, 1, 15, 30, tzinfo=UTC)
 
 
@@ -36,6 +37,13 @@ class FakeThreads:
         """The network breaks after this many requests."""
         self.requests: list[httpx.Request] = []
         self.first_post = START - timedelta(days=40)
+        self.tokens = {TOKEN}
+        """Those that work."""
+        self.token_issued = START - timedelta(days=2)
+        self.token_ends = START + timedelta(days=60)
+        self.renewed: str | None = "THfake/renewed+token&0987654321"
+        """What a renewal gives. None makes Threads refuse it."""
+        self.heartbeats: list[datetime] = []
 
     @property
     def http(self) -> httpx.MockTransport:
@@ -63,6 +71,12 @@ class FakeThreads:
         return self.first_post + timedelta(hours=12 * number)
 
     def handle(self, request: httpx.Request) -> httpx.Response:
+        if request.url.host == HEARTBEAT_HOST:
+            if self.fail_after is not None:
+                raise httpx.ConnectError("no network")
+            assert not request.url.query and not request.content  # it says nothing but "I ran"
+            self.heartbeats.append(self.now)
+            return httpx.Response(200)
         self.requests.append(request)
         assert request.url.host == "graph.threads.com"
         if self.fail_after is not None and len(self.requests) > self.fail_after:
@@ -73,13 +87,25 @@ class FakeThreads:
                 if isinstance(answer, Exception):
                     raise answer
                 return answer
-        if params.get("access_token") != TOKEN:
+        if params.get("access_token") not in self.tokens:
             return error(401, 190, "Invalid token")
         if path.endswith("/me"):
             return httpx.Response(200, json={"id": self.account, "username": USERNAME})
         if path.endswith("/debug_token"):
-            end = int((START + timedelta(days=60)).timestamp())
-            return httpx.Response(200, json={"data": {"is_valid": True, "expires_at": end}})
+            data = {
+                "is_valid": True,
+                "issued_at": int(self.token_issued.timestamp()),
+                "expires_at": int(self.token_ends.timestamp()),
+            }
+            return httpx.Response(200, json={"data": data})
+        if path.endswith("/refresh_access_token"):
+            if self.renewed is None:
+                return error(400, 100, "Can't be renewed")
+            self.tokens.add(self.renewed)
+            self.token_issued, self.token_ends = self.now, self.now + timedelta(days=60)
+            return httpx.Response(
+                200, json={"access_token": self.renewed, "expires_in": 60 * 24 * 3600}
+            )
         if path.endswith("/me/threads"):
             return self._list(params)
         if path.endswith("/threads_insights"):

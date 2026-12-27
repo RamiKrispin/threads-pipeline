@@ -2,14 +2,14 @@
 
 Records the stats of your own Threads account every day, and those of new posts more often, because Meta keeps no history of them. It uses the [threads-analytics SDK](https://github.com/RamiKrispin/ThreadLens/tree/main/sdk) and only reads.
 
-Steps 1 to 3 of the [plan](docs/pipeline-proposal.md) are built: a daily recorder that saves raw readings, a database with KPIs, and Dagster, which runs every job. More quality checks, alerts and backups come next.
+Steps 1 to 4 of the [plan](docs/pipeline-proposal.md) are built: a daily recorder that saves raw readings, a database with KPIs, Dagster, which runs every job, and hourly checks with alerts and nightly backups.
 
 ## Two folders
 
 | Folder | Holds |
 |---|---|
 | This repository | Code, tests and documents. No token, account name or stats |
-| Private folder, `threads-pipeline-data` next to this repository | Settings, token, database password, readings, logs and an installed copy of the code |
+| Private folder, `threads-pipeline-data` next to this repository | Settings, token, passwords, readings, backups, logs and an installed copy of the code |
 
 To use another private folder, set `THREADS_PIPELINE_HOME` when you install. It can't be inside a Git repository.
 
@@ -37,10 +37,11 @@ Run these commands from this repository. You need [uv](https://docs.astral.sh/uv
 
 | Command | What it does |
 |---|---|
-| `status` | What records, last reading, missed days and the end date of the token |
+| `status` | What records, last reading, missed days, end date of the token, last backup and open problems |
 | `record` | Takes a reading now |
 | `schedule off` | Stops daily recording and keeps everything recorded |
 | `setup --new-token` | Replaces the token, once the new one is confirmed to work |
+| `token check` | Asks Threads whether the token works, and shows its end date |
 
 ## What a reading holds
 
@@ -100,6 +101,8 @@ You need [Docker Desktop](https://docs.docker.com/desktop/). The macOS schedule 
 | `database status` | What is loaded, and how many rows were set aside |
 | `database rebuild` | Builds everything again from the saved readings |
 | `database stop` | Stops the database and keeps its data |
+| `database backup` | Takes a backup now and tests it |
+| `database restore` | Puts the latest backup in place, or the file you name. [More](#backups) |
 
 - **The saved readings are the original.** The database can always be rebuilt from them. A rebuild that would lose a reading changes nothing.
 - **No duplicates.** A reading is loaded whole, once, or not at all. Loading it again adds nothing.
@@ -146,7 +149,9 @@ Dagster records, loads and calculates by itself. It also reads new posts more of
 |---|---|
 | `daily` | When the reading of the day is due. After a failure it tries again an hour later |
 | `new_posts` | When a new post is due, and every 15 minutes to look for new ones |
-| `hourly_kpis` | Every hour |
+| `hourly_kpis` | Every hour. It also loads what an incomplete reading left |
+| `nightly_backup` | When there is no backup since 03:15 |
+| `health` | Every hour. It runs the checks below and sends the alerts |
 | `old_runs` | Every night. It removes Dagster's logs after 30 days, never a reading |
 
 | Age of a post | Read |
@@ -159,6 +164,59 @@ Dagster records, loads and calculates by itself. It also reads new posts more of
 - **After downtime** each post is read once, and the missed readings are counted, never estimated.
 - **After an update** of the installed copy, run `dagster on` again. Also run it when the Mac moves to another time zone.
 - **Private.** The web page answers only on this computer. Only the container that runs the jobs can see the token and the readings. Dagster sends no usage data.
+
+## Checks and alerts
+
+These need Dagster. Once an hour, it checks the whole pipeline and shows the results with each asset on its web page.
+
+| Alert | When |
+|---|---|
+| Right account | The token belongs to another account. Nothing is recorded then |
+| Token | Threads rejects it, it ends within 14 days, or its renewal failed |
+| Up to date | No complete daily reading in 26 hours, or no contact with Threads in 2 hours |
+| All posts read | The daily reading is incomplete, or a post could not be read, after three tries |
+| Everything loaded | A saved reading is not in the database after an hour |
+| Valid values | Rows were set aside, a value can't be right, or a stat is no longer sent |
+| KPIs | Not calculated in 3 hours, or they include the unreliable likes |
+| Backup | No tested backup in 26 hours |
+
+Some values are kept and only flagged, in the view `readings.flags`, without an alert:
+
+- **Total fell:** a post has fewer views or replies than before.
+- **Unusual day:** the views are more than 10 times the median of the 28 days before, or less than a tenth of it.
+- **Unusual change:** the followers changed by more than a fifth between two readings, and by at least 50.
+
+**Where alerts go.** Without a destination they are only in `logs/alerts.log` and in `status`. To choose one or both of these, and then try them:
+
+```bash
+../threads-pipeline-data/app/bin/threads-pipeline alerts setup
+```
+
+```bash
+../threads-pipeline-data/app/bin/threads-pipeline alerts test
+```
+
+- **Email:** one when a problem starts, one a day while it lasts, and one when it is over. Gmail needs an [app password](https://support.google.com/accounts/answer/185833). For a server with STARTTLS, set `mail_port = 587`.
+- **Heartbeat service:** the only way to hear about a Mac that is off. Every hour its address is asked, while all is well. Set the service to alert you after a few hours of silence. The heartbeat also stops when a problem could not be sent by email.
+
+No alert contains a stat, the token or the account name.
+
+## Token renewal
+
+A token lasts 60 days. Renewal is off until it has been tested with a real account. To renew once:
+
+```bash
+../threads-pipeline-data/app/bin/threads-pipeline token renew
+```
+
+With `renew_token = true` in `settings.toml`, it is renewed by itself from 30 days before its end. The new token is used only after it works for the same account. The old one is kept for another day, and is used again if the new one stops working.
+
+## Backups
+
+Dagster saves the database in `backups/` every night. Each backup is restored into a temporary database and compared, and is kept only if the content is the same. The backups of the last 14 days are kept, and the first one of each of the last 12 months.
+
+- **To restore,** run `dagster off`, `database restore` and `dagster on`. Newer saved readings are added. The database from before is kept as `threads_before_restore`.
+- **The backups are on the same Mac.** Copy the private folder to another disk as well, for example with Time Machine.
 
 ## Move to another Mac
 
@@ -185,4 +243,10 @@ The tests of Dagster also start its containers, with the simulated account, and 
 
 ```bash
 bash scripts/test_step_3.sh
+```
+
+The tests of step 4 also cause every planned failure. Nothing is sent:
+
+```bash
+bash scripts/test_step_4.sh
 ```

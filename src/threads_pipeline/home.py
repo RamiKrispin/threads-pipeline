@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -39,6 +40,23 @@ database_port = 55432
 
 # The web page of Dagster answers on this port, only on this computer.
 web_port = 55433
+
+# `threads-pipeline alerts setup` fills in the next five.
+# Where alerts go. Empty means no email: they are only in logs/alerts.log and in `status`.
+alert_email = ""
+
+# The mail server that sends them, and the user that signs in to it. Empty means alert_email.
+# The password is in secrets/mail_password.
+mail_server = "smtp.gmail.com"
+mail_port = 465
+mail_user = ""
+
+# An address of an outside service that is asked every hour while all is well. When that stops,
+# also because the Mac is off, the service alerts you. Empty means none.
+heartbeat_url = ""
+
+# Renew the token by itself, from 30 days before it ends.
+renew_token = false
 """
 
 
@@ -56,6 +74,12 @@ class Settings:
     account_days: int
     database_port: int
     web_port: int
+    alert_email: str = ""
+    mail_server: str = "smtp.gmail.com"
+    mail_port: int = 465
+    mail_user: str = ""
+    heartbeat_url: str = ""
+    renew_token: bool = False
 
 
 @dataclass(frozen=True)
@@ -92,6 +116,34 @@ class Home:
     @property
     def token_file(self) -> Path:
         return self.root / "secrets" / "token"
+
+    @property
+    def new_token_file(self) -> Path:
+        """A renewed token that is not proven to work yet."""
+        return self.root / "secrets" / "token.new"
+
+    @property
+    def previous_token_file(self) -> Path:
+        """The token before the last renewal, kept for a day as a way back."""
+        return self.root / "secrets" / "token.previous"
+
+    @property
+    def token_state_file(self) -> Path:
+        """What is known about the token, without the token."""
+        return self.root / "token.json"
+
+    @property
+    def mail_password_file(self) -> Path:
+        return self.root / "secrets" / "mail_password"
+
+    @property
+    def alerts_file(self) -> Path:
+        """The problems that are open now."""
+        return self.root / "alerts.json"
+
+    @property
+    def backups(self) -> Path:
+        return self.root / "backups"
 
     @property
     def raw(self) -> Path:
@@ -137,6 +189,7 @@ class Home:
             self.new_posts,
             self.imports,
             self.logs,
+            self.backups,
         ):
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.root.chmod(0o700)
@@ -152,23 +205,41 @@ class Home:
             raise SetupError(f"{self.settings_file} is not valid: {err}") from None
 
     def save_account(self, account_id: str) -> None:
-        text, found = re.subn(
-            r"(?m)^account_id\s*=.*$",
-            f'account_id = "{account_id}"',
-            self.settings_file.read_text("utf-8"),
-        )
-        if found != 1:
-            raise SetupError(f"{self.settings_file} needs exactly one line with account_id.")
+        self.change_settings(account_id=account_id)
+
+    def change_settings(self, **values: str) -> None:
+        """Change text settings and keep the rest of the file, with its comments."""
+        text = self.settings_file.read_text("utf-8")
+        for name, value in values.items():
+            line = f"{name} = {json.dumps(value, ensure_ascii=False)}"
+            escaped = line.replace("\\", "\\\\")
+            text, found = re.subn(rf"(?m)^{name}\s*=.*$", escaped, text)
+            if found > 1:
+                raise SetupError(f"{self.settings_file} has more than one line with {name}.")
+            if not found:  # a file from before this setting existed
+                text = f"{text.rstrip()}\n\n{line}\n"
+        try:
+            _read_settings(tomllib.loads(text))
+        except (ValueError, ZoneInfoNotFoundError) as err:
+            raise SetupError(f"Nothing was changed: {err}") from None
         write_safely(self.settings_file, text)
 
     def token(self) -> SecretStr:
-        if not self.token_file.is_file():
-            raise SetupError(f"There is no token in {self.token_file}. Run: threads-pipeline setup")
-        if self.token_file.stat().st_mode & 0o077:
-            raise SetupError(f'Others can read the token. Run: chmod 600 "{self.token_file}"')
-        return SecretStr(self.token_file.read_text("utf-8").strip())
+        return self.secret(self.token_file)
+
+    def secret(self, file: Path) -> SecretStr:
+        if not file.is_file():
+            raise SetupError(
+                f"There is no {file.name} in {file.parent}. Run: threads-pipeline setup"
+            )
+        if file.stat().st_mode & 0o077:
+            raise SetupError(f'Others can read the {file.name}. Run: chmod 600 "{file}"')
+        return SecretStr(file.read_text("utf-8").strip())
 
     def save_token(self, token: SecretStr) -> None:
+        """Use this token from now on, and forget what belonged to the one before."""
+        for file in (self.new_token_file, self.previous_token_file, self.token_state_file):
+            file.unlink(missing_ok=True)
         write_safely(self.token_file, token.get_secret_value())
 
 
@@ -181,6 +252,12 @@ def _read_settings(values: dict[str, object]) -> Settings:
         "account_days",
         "database_port",
         "web_port",
+        "alert_email",
+        "mail_server",
+        "mail_port",
+        "mail_user",
+        "heartbeat_url",
+        "renew_token",
     }
     unknown = set(values) - known
     if unknown:
@@ -204,6 +281,14 @@ def _read_settings(values: dict[str, object]) -> Settings:
     if not re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", daily_at):
         raise ValueError('daily_at must look like "09:00"')
     zone = text("time_zone", "")
+    alert_email, heartbeat_url = text("alert_email", ""), text("heartbeat_url", "")
+    if alert_email and not re.fullmatch(r"[^@\s,;<>]+@[^@\s,;<>]+", alert_email):
+        raise ValueError("alert_email must be one email address")
+    if heartbeat_url and not re.fullmatch(r"https://[^/\s]+/\S*", heartbeat_url):
+        raise ValueError("heartbeat_url must start with https://")
+    renew_token = values.get("renew_token", False)
+    if not isinstance(renew_token, bool):
+        raise ValueError("renew_token must be true or false")
     return Settings(
         account_id=account_id,
         daily_at=time.fromisoformat(daily_at),
@@ -212,6 +297,12 @@ def _read_settings(values: dict[str, object]) -> Settings:
         account_days=number("account_days", 7, 90),
         database_port=number("database_port", 55432, 65535, least=1024),
         web_port=number("web_port", 55433, 65535, least=1024),
+        alert_email=alert_email,
+        mail_server=text("mail_server", "smtp.gmail.com"),
+        mail_port=number("mail_port", 465, 65535),
+        mail_user=text("mail_user", ""),
+        heartbeat_url=heartbeat_url,
+        renew_token=renew_token,
     )
 
 
