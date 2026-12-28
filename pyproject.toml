@@ -41,7 +41,7 @@ packages = ["src/threads_pipeline"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["tests"]
+pythonpath = ["tests", "scripts"]
 addopts = "--strict-markers"
 filterwarnings = ["error"]
 
@@ -58,5 +58,5 @@ select = ["B", "E", "F", "I", "RUF", "S", "SIM", "UP"]
 [tool.mypy]
 strict = true
 python_version = "3.11"
-mypy_path = "tests"
-files = ["src", "tests"]
+mypy_path = "tests:scripts"
+files = ["src", "tests", "scripts"]

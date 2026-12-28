@@ -97,6 +97,14 @@ The SDK compares posts at fixed ages, using the first reading at or after the ag
 - **An hourly heartbeat instead of a daily one** shows within hours that the Mac is off.
 - **Dagster's own database is not in the backup.** It holds only logs of runs.
 
+## Found in the review of step 5
+
+- **A lock on a file does not reach from the Mac into a container.** While Dagster is on, the commands that read Threads or change the token therefore run in its container.
+- **The web page of Dagster has no password.** It accepts commands that another website sends through the browser, so it runs read-only.
+- **The containers have fixed names.** A second private folder on the same Mac is refused, because it would take them over.
+- **The KPIs are calculated from all readings every hour.** Measured with made-up data at 10 posts a day: 2 seconds after a month, and 26 seconds with 3 GB of memory after a year. Before the second year, calculate only posts with new readings.
+- **At 10 posts a day, new posts start up to 40 runs an hour,** because every post has its own quarter of an hour. That is about 300,000 small folders a year. Listing 100,000 of them takes less than a second.
+
 ## Tests worth keeping
 
 All of these use made-up data and need no token.

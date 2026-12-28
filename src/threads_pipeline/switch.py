@@ -40,9 +40,10 @@ def to_dagster(
             break
         if not left:
             raise SetupError(
-                f"Dagster did not prove that it works: {missing}. Nothing was switched, so the "
-                f"macOS schedule goes on as before. See http://127.0.0.1:{database.web_port}, "
-                "then run this again. To stop Dagster, run: dagster off"
+                f"Dagster did not prove that it works: {missing}. Nothing was switched: the "
+                f"macOS schedule is still {'on' if schedule.is_on() else 'off'}. "
+                f"See http://127.0.0.1:{database.web_port}, then run this again. "
+                "To stop Dagster, run: dagster off"
             )
         sleep(5)
     # Not in the middle of a reading, which would be cut off.

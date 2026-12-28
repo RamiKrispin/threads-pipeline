@@ -2,7 +2,16 @@
 
 Records the stats of your own Threads account every day, and those of new posts more often, because Meta keeps no history of them. It uses the [threads-analytics SDK](https://github.com/RamiKrispin/ThreadLens/tree/main/sdk) and only reads.
 
-Steps 1 to 4 of the [plan](docs/pipeline-proposal.md) are built: a daily recorder that saves raw readings, a database with KPIs, Dagster, which runs every job, and hourly checks with alerts and nightly backups.
+It saves what Threads answers, loads it into a Postgres database and calculates KPIs. Dagster runs every job, checks the results every hour, sends alerts and takes a tested backup every night. Everything stays on your Mac.
+
+| To | See |
+|---|---|
+| Set it up | [Start](#start) |
+| See whether it works | [Look after it](#look-after-it) |
+| Use the numbers | [Database and KPIs](#database-and-kpis) |
+| Move it, or recover it from a backup | [Move to another Mac](docs/move-to-another-mac.md) |
+| Know what is protected, and how | [Token and privacy](#token-and-privacy) |
+| Know why it is built this way | [Proposal](docs/pipeline-proposal.md) and [design notes](docs/design-notes.md) |
 
 ## Two folders
 
@@ -13,9 +22,9 @@ Steps 1 to 4 of the [plan](docs/pipeline-proposal.md) are built: a daily recorde
 
 To use another private folder, set `THREADS_PIPELINE_HOME` when you install. It can't be inside a Git repository.
 
-## Start recording
+## Start
 
-Run these commands from this repository. You need [uv](https://docs.astral.sh/uv/) and a 60-day token ([how to get one](https://github.com/RamiKrispin/ThreadLens/blob/main/sdk/docs/setup.md)).
+Run these commands from this repository. You need a Mac, [uv](https://docs.astral.sh/uv/), [Docker Desktop](https://docs.docker.com/desktop/) and a 60-day token ([how to get one](https://github.com/RamiKrispin/ThreadLens/blob/main/sdk/docs/setup.md)).
 
 1. Install a copy in the private folder:
 
@@ -23,25 +32,47 @@ Run these commands from this repository. You need [uv](https://docs.astral.sh/uv
    bash scripts/install.sh
    ```
 
-2. Save the token and confirm the account. Add `--from-env` to take the token from `THREADS_API_KEY` instead of typing it:
+2. Save the token and confirm the account. Add `--from-env` to take the token from `THREADS_API_KEY` instead of typing it. The variable is not needed after that:
 
    ```bash
    ../threads-pipeline-data/app/bin/threads-pipeline setup
    ```
 
-3. Turn on daily recording. Dagster can take over from it [later](#dagster):
+3. In the settings of Docker Desktop, turn on **Start Docker Desktop when you sign in**. Without it, nothing is recorded after a restart.
+4. Start everything. The first time takes a few minutes, and it ends once the first readings are in the database:
 
    ```bash
-   ../threads-pipeline-data/app/bin/threads-pipeline schedule on
+   ../threads-pipeline-data/app/bin/threads-pipeline dagster on
    ```
+
+5. Choose where [alerts](#checks-and-alerts) go.
+
+To record without Docker, use `schedule on` instead of step 4. It takes only the daily reading, with macOS. Dagster can take over later.
+
+## Look after it
+
+This shows what records, the last reading, missed days, the end of the token, the last backup and open problems:
+
+```bash
+../threads-pipeline-data/app/bin/threads-pipeline status
+```
+
+| When | Do |
+|---|---|
+| An alert arrives | It says what to do. `status` shows the same |
+| The token ends within 14 days | `setup --new-token` with a new one, or [renew it](#token-renewal) |
+| You updated this repository | `bash scripts/install.sh`, then `dagster on` |
+| You changed `settings.toml` | Nothing. For the ports, run `dagster on` |
+| The Mac moved to another time zone | `dagster on` |
+| The Mac was off | Nothing. It catches up, and the missed readings are counted |
 
 | Command | What it does |
 |---|---|
-| `status` | What records, last reading, missed days, end date of the token, last backup and open problems |
 | `record` | Takes a reading now |
-| `schedule off` | Stops daily recording and keeps everything recorded |
 | `setup --new-token` | Replaces the token, once the new one is confirmed to work |
 | `token check` | Asks Threads whether the token works, and shows its end date |
+| `schedule on`, `schedule off` | Daily recording by macOS, without Docker |
+| `dagster off` | Goes back to the macOS schedule |
 
 ## What a reading holds
 
@@ -55,7 +86,7 @@ A reading is a folder in `raw/<year>/<month>/`, or in `new_posts/<year>/<month>/
 
 | File | Holds |
 |---|---|
-| `responses.jsonl` | Every answer from Threads, saved as it arrives, without the token, paging links, post text and username |
+| `responses.jsonl` | Every answer from Threads, saved as it arrives, without the token, paging links and post text. The links of posts contain your account name |
 | `readings.json` | The same stats as rows, which the database loads |
 | `run.json` | What was read, what failed, unusual values, versions and checksums |
 
@@ -71,32 +102,15 @@ A change of `daily_at` takes effect after `schedule on` is run again. Dagster us
 
 ## Database and KPIs
 
-You need [Docker Desktop](https://docs.docker.com/desktop/). The macOS schedule works without it.
+Dagster starts the database, loads new readings and calculates the KPIs by itself. To add what the ThreadLens notebooks saved in `~/.threadlens`:
 
-1. Update the installed copy, then start the database:
-
-   ```bash
-   bash scripts/install.sh
-   ```
-
-   ```bash
-   ../threads-pipeline-data/app/bin/threads-pipeline database start
-   ```
-
-2. Import what the ThreadLens notebooks saved in `~/.threadlens`. This also loads the recorder's readings:
-
-   ```bash
-   ../threads-pipeline-data/app/bin/threads-pipeline import-notebooks
-   ```
-
-3. Load new readings whenever you want to. Dagster does this by itself:
-
-   ```bash
-   ../threads-pipeline-data/app/bin/threads-pipeline load
-   ```
+```bash
+../threads-pipeline-data/app/bin/threads-pipeline import-notebooks
+```
 
 | Command | What it does |
 |---|---|
+| `database start` | Starts the database without Dagster |
 | `load` | Adds new readings and calculates the KPIs again |
 | `database status` | What is loaded, and how many rows were set aside |
 | `database rebuild` | Builds everything again from the saved readings |
@@ -128,20 +142,7 @@ The SDK calculates every KPI. The notebooks saved followers and demographics wit
 
 ## Dagster
 
-Dagster records, loads and calculates by itself. It also reads new posts more often than once a day.
-
-1. In the settings of Docker Desktop, turn on **Start Docker Desktop when you sign in**. Without it, nothing is recorded after a restart.
-2. Update the installed copy, then switch:
-
-   ```bash
-   bash scripts/install.sh
-   ```
-
-   ```bash
-   ../threads-pipeline-data/app/bin/threads-pipeline dagster on
-   ```
-
-3. See the runs at <http://127.0.0.1:55433>. Change the port with `web_port` in `settings.toml`.
+Dagster records, loads and calculates by itself. It also reads new posts more often than once a day. See the runs at <http://127.0.0.1:55433>. Change the port with `web_port` in `settings.toml`.
 
 `dagster on` leaves the macOS schedule on until Dagster has read Threads, the reading of the day is there and everything is loaded. If that does not happen, nothing is switched. `dagster off` goes back: it turns the macOS schedule on first, then stops Dagster.
 
@@ -162,8 +163,7 @@ Dagster records, loads and calculates by itself. It also reads new posts more of
 | To day 30 | With the daily reading |
 
 - **After downtime** each post is read once, and the missed readings are counted, never estimated.
-- **After an update** of the installed copy, run `dagster on` again. Also run it when the Mac moves to another time zone.
-- **Private.** The web page answers only on this computer. Only the container that runs the jobs can see the token and the readings. Dagster sends no usage data.
+- **The web page only shows.** It can't start or stop anything, because it has no password and any website that is open in your browser could send it commands. Use the commands above instead.
 
 ## Checks and alerts
 
@@ -217,6 +217,8 @@ A token lasts 60 days. Renewal is off until it has been tested with a real accou
 ../threads-pipeline-data/app/bin/threads-pipeline token renew
 ```
 
+While Dagster is on, `token` and `record` run in its container, so that they never collide with a reading.
+
 With `renew_token = true` in `settings.toml`, it is renewed by itself from 30 days before its end. The new token is used only after it works for the same account. The old one is kept for another day, and is used again if the new one stops working.
 
 ## Backups
@@ -226,35 +228,27 @@ Dagster saves the database in `backups/` every night. Each backup is restored in
 - **To restore,** run `dagster off`, `database restore` and `dagster on`. Newer saved readings are added. The database from before is kept as `threads_before_restore`.
 - **The backups are on the same Mac.** Copy the private folder to another disk as well, for example with Time Machine.
 
-## Move to another Mac
+- **To prove that they work** with your own readings, run `bash scripts/rehearse_move.sh`. It builds a second database from a copy, compares it with yours and removes it.
+- **To use one on another Mac,** see [Move to another Mac](docs/move-to-another-mac.md).
 
-1. On the old Mac, run `dagster off` if Dagster is on, then `schedule off`.
-2. Copy the private folder, without its `app` folder, to the new Mac. It contains the token, so use a private way to copy it.
-3. On the new Mac, clone this repository and follow the steps above. `setup` keeps the token and account it finds.
-4. Run `database start` and `load`. The database is built from the readings you copied. Then run `dagster on`.
+## Token and privacy
+
+- **One place.** The token is only in `secrets/token` in the private folder, readable only by you. A copy that others can read is refused.
+- **Never shown.** The token is not in logs, saved answers, alerts, the database, backups, Dagster or the containers' settings. Tests search for it.
+- **Only to Threads.** It is sent to `graph.threads.com` over an encrypted connection, and nowhere else.
+- **One container.** Of the containers, only the one that runs the jobs can read the private folder. The other containers of Dagster know the password of the database.
+- **Only this computer.** The database and the web page don't answer on the network.
+- **Not in this repository.** The program refuses a private folder that is inside a Git repository.
+- **One private folder per Mac.** A second one can't take over the containers of the first.
+
+If the token could have been seen by someone else, create a new one and run `setup --new-token`.
 
 ## Tests
 
-The tests use a simulated account, need no token and never contact Threads:
+The tests use a simulated account, need no token and never contact Threads. They need Docker Desktop, and remove the containers and databases they make. This runs all of them and ends with `RESULT: ALL PASSED`:
 
 ```bash
-bash scripts/test_step_1.sh
+bash scripts/test_step_5.sh
 ```
 
-The tests of the database need Docker Desktop, and use a temporary database that they remove:
-
-```bash
-bash scripts/test_step_2.sh
-```
-
-The tests of Dagster also start its containers, with the simulated account, and remove them:
-
-```bash
-bash scripts/test_step_3.sh
-```
-
-The tests of step 4 also cause every planned failure. Nothing is sent:
-
-```bash
-bash scripts/test_step_4.sh
-```
+`test_step_1.sh` to `test_step_4.sh` run fewer. The first needs no Docker.
