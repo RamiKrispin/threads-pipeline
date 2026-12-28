@@ -10,7 +10,10 @@ PASSWORD_FILE = Path("/run/secrets/database_password")
 PROGRAMS = {
     "code": "dagster api grpc --host 0.0.0.0 --port 4000 -m threads_pipeline.definitions",
     "code-check": "dagster api grpc-health-check --port 4000",
-    "web": "dagster-webserver --host 0.0.0.0 --port 3000 --workspace /dagster/workspace.yaml",
+    # Read-only, because any website that is open in a browser on this computer could send it
+    # commands, such as turning off the recording.
+    "web": "dagster-webserver --read-only --host 0.0.0.0 --port 3000 "
+    "--workspace /dagster/workspace.yaml",
     "daemon": "dagster-daemon run --workspace /dagster/workspace.yaml",
     "daemon-check": "dagster-daemon liveness-check",
 }

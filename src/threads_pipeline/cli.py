@@ -49,11 +49,16 @@ def main(
         home = Home.find(options.home)
         if options.command == "setup":
             return _setup(home, options, http_transport)
-        if options.command == "record":
+        if options.command == "record" and options.if_due:  # the macOS schedule, without Docker
             return _record(home, options, clock, http_transport, sleep)
         settings = home.settings()
         home.create()
         database = database or Database.of(home, settings)
+        if options.command in ("record", "token") and database.dagster_is_on():
+            # The lock of a reading does not reach from the Mac into the containers.
+            return database.run_with_dagster(options.command, getattr(options, "action", None))
+        if options.command == "record":
+            return _record(home, options, clock, http_transport, sleep)
         if options.command == "schedule":
             return _schedule(home, database, options.action)
         if options.command == "dagster":
@@ -70,7 +75,7 @@ def main(
             folder = import_notebooks(home, settings, options.folder, clock())
             print(f"Saved in {folder}" if folder else "These files were imported before.")
         return _load(home, database, clock)
-    except (SetupError, ThreadsError) as err:
+    except (SetupError, ThreadsError, AlreadyRunningError) as err:
         print(err, file=sys.stderr)
         return 1
 

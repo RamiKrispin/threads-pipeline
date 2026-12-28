@@ -46,6 +46,7 @@ _STARTED = datetime.now(UTC)
 """Failures before the container started don't count: something was probably corrected."""
 STUCK_AFTER = timedelta(hours=1)
 KEEP_RUNS = timedelta(days=30)
+REMOVE_AT_ONCE = 500
 SETTLE = timedelta(minutes=15)
 """After a start, the jobs first catch up. Checking earlier would report what is being solved."""
 _FINISHED = [
@@ -263,13 +264,13 @@ def health_checks(
 
 @dg.op
 def remove_old_runs(context: dg.OpExecutionContext) -> None:
-    old = context.instance.get_run_records(
-        dg.RunsFilter(statuses=_FINISHED, created_before=datetime.now(UTC) - KEEP_RUNS),
-        limit=1000,
-    )
-    for found in old:
-        context.instance.delete_run(found.dagster_run.run_id)
-    context.log.info(f"{len(old)} runs removed.")
+    old = dg.RunsFilter(statuses=_FINISHED, created_before=datetime.now(UTC) - KEEP_RUNS)
+    removed = 0
+    while found := context.instance.get_run_records(old, limit=REMOVE_AT_ONCE):
+        for old_run in found:
+            context.instance.delete_run(old_run.dagster_run.run_id)
+        removed += len(found)
+    context.log.info(f"{removed} runs removed.")
 
 
 @dg.job(description="Removes Dagster's own logs after 30 days. Readings are kept.")

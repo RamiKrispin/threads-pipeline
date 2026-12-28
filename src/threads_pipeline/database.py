@@ -27,6 +27,12 @@ DAGSTER = ("code", "web", "daemon")
 _ONE_WRITER = 7_204_110_001
 """The number of the lock that a writing command holds. It only has to be unique in the database."""
 
+_FOLDER_OF_CONTAINER = (
+    '{{range .Mounts}}{{if eq .Destination "/run/secrets/database_password"}}{{.Source}}'
+    "{{end}}{{end}}"
+)
+"""Asks Docker which private folder a container uses."""
+
 
 @dataclass(frozen=True)
 class Database:
@@ -47,12 +53,14 @@ class Database:
 
     def start(self) -> None:
         """Start the container and wait until it answers. It also starts again with Docker."""
+        self._refuse_another_folder()
         if not self.home.database_password_file.exists():
             write_safely(self.home.database_password_file, secrets.token_urlsafe(32))
         self._compose("up", "--detach", "--wait", "postgres")
 
     def stop(self) -> None:
         """Stop the container. The data stays in Docker's volume."""
+        self._refuse_another_folder()
         self._compose("stop", "postgres")
 
     def start_dagster(self) -> None:
@@ -68,15 +76,43 @@ class Database:
         self._compose("up", "--detach", "--wait", "--build", "--force-recreate", *DAGSTER)
 
     def stop_dagster(self) -> None:
+        self._refuse_another_folder()
         self._compose("stop", *DAGSTER)
 
     def dagster_is_on(self) -> bool:
         """False as well when Docker is not running, because then nothing is recorded."""
         try:
+            self._refuse_another_folder()
             running = self._compose("ps", "--services", "--status", "running")
         except SetupError:
             return False
         return set(DAGSTER) <= set(running.split())
+
+    def run_with_dagster(self, *arguments: str | None) -> int:
+        """Run a command of this program in the container with the jobs, and show what it says."""
+        program = ["exec", "-T", "code", "python", "-m", "threads_pipeline.cli"]
+        with self._command(*program, *filter(None, arguments)) as (command, environment):
+            return subprocess.run(  # noqa: S603 - fixed arguments, no shell
+                command, env=environment, stdin=subprocess.DEVNULL
+            ).returncode
+
+    def _refuse_another_folder(self) -> None:
+        """The containers have fixed names, so a second private folder would take them over."""
+        shown = subprocess.run(  # noqa: S603 - fixed arguments, no shell
+            [_docker(), "inspect", f"{self.project}-postgres-1", "--format", _FOLDER_OF_CONTAINER],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
+        source = shown.stdout.strip().removeprefix("/host_mnt")
+        if shown.returncode != 0 or not source:
+            return  # there are no containers yet
+        if os.path.realpath(source) != os.path.realpath(self.home.database_password_file):
+            raise SetupError(
+                f"The containers belong to the private folder {Path(source).parents[1]}, "
+                f"not to {self.home.root}. Nothing was changed. If you moved the folder, remove "
+                f"the containers, which keeps the data: docker compose -p {self.project} down"
+            )
 
     def dump(self, file: Path) -> None:
         """Copy the whole database to a file, in the format of `pg_restore`."""
@@ -124,9 +160,24 @@ class Database:
         content: IO[bytes] | None = None,
         output: IO[bytes] | None = None,
     ) -> str:
-        docker = shutil.which("docker") or shutil.which("docker", path="/usr/local/bin")
-        if docker is None:
-            raise SetupError("Docker was not found. Install Docker Desktop and open it once.")
+        with self._command(*arguments) as (command, environment):
+            done = subprocess.run(  # noqa: S603 - fixed arguments, no shell
+                command,
+                env=environment,
+                stdin=content if content is not None else subprocess.DEVNULL,
+                stdout=output if output is not None else subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+        if done.returncode != 0:
+            raise SetupError(
+                f"Docker could not do this. Is it running?\n{done.stderr.strip()[-3000:]}"
+            )
+        return done.stdout or ""
+
+    @contextmanager
+    def _command(self, *arguments: str) -> Iterator[tuple[list[str], dict[str, str]]]:
+        """A command of Docker Compose for these containers, and its environment."""
         environment = {
             **os.environ,
             "DATABASE_PORT": str(self.port),
@@ -139,19 +190,7 @@ class Database:
         }
         with as_file(files("threads_pipeline") / "compose.yaml") as file:
             chosen = [part for f in (file, *self.more_files) for part in ("-f", str(f))]
-            done = subprocess.run(  # noqa: S603 - fixed arguments, no shell
-                [docker, "compose", *chosen, "-p", self.project, *arguments],
-                env=environment,
-                stdin=content if content is not None else subprocess.DEVNULL,
-                stdout=output if output is not None else subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-        if done.returncode != 0:
-            raise SetupError(
-                f"Docker could not do this. Is it running?\n{done.stderr.strip()[-3000:]}"
-            )
-        return done.stdout or ""
+            yield [_docker(), "compose", *chosen, "-p", self.project, *arguments], environment
 
     @contextmanager
     def connect(self, name: str = "threads", *, write: bool = False) -> Iterator[Connection]:
@@ -182,6 +221,13 @@ class Database:
                 if not got or not got["locked"]:
                     raise SetupError("Another command is writing to the database. Try again later.")
             yield connection
+
+
+def _docker() -> str:
+    docker = shutil.which("docker") or shutil.which("docker", path="/usr/local/bin")
+    if docker is None:
+        raise SetupError("Docker was not found. Install Docker Desktop and open it once.")
+    return docker
 
 
 def time_zone() -> str:
