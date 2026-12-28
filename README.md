@@ -191,7 +191,7 @@ Some values are kept and only flagged, in the view `readings.flags`, without an 
 To use Telegram, on your phone or computer:
 
 1. In Telegram, open [@BotFather](https://t.me/BotFather), send `/newbot` and answer its two questions. It gives you a token, which is a password for your bot.
-2. Run the setup and paste the token. It stays hidden. The setup then asks you to send your bot a message, so that it finds your chat:
+2. Run the setup and paste the token. It stays hidden. The setup shows the link of your bot and waits up to 3 minutes for a message from you, so that it finds your chat:
 
    ```bash
    ../threads-pipeline-data/app/bin/threads-pipeline alerts setup

@@ -51,7 +51,8 @@ class FakeThreads:
         self.telegrams: list[str] = []
         """The messages that arrived in the chat with the bot."""
         self.telegram_down = False
-        self.wrote_to_bot = True
+        self.empty_answers = 0
+        """How often Telegram has no message for the bot yet."""
 
     @property
     def http(self) -> httpx.MockTransport:
@@ -128,11 +129,21 @@ class FakeThreads:
         _, bot, method = request.url.path.split("/")
         if bot != f"bot{BOT}":
             return httpx.Response(401, json={"ok": False, "description": "Unauthorized"})
+        if method == "getMe":
+            return httpx.Response(200, json={"ok": True, "result": {"username": "example_bot"}})
         if method == "getUpdates":
+            offset = json.loads(request.content).get("offset", 0)
+            if self.empty_answers:
+                self.empty_answers -= 1
+                other = [] if offset else [{"update_id": 1, "poll": {}}]
+                return httpx.Response(200, json={"ok": True, "result": other})
             chat = {"id": int(CHAT), "type": "private", "first_name": "Example"}
             group = {"id": -5, "type": "group"}
-            updates = [{"message": {"chat": chat}}, {"message": {"chat": group}}, {"poll": {}}]
-            return httpx.Response(200, json={"ok": True, "result": updates * self.wrote_to_bot})
+            updates = [
+                {"update_id": 2, "message": {"chat": chat}},
+                {"update_id": 3, "message": {"chat": group}},
+            ]
+            return httpx.Response(200, json={"ok": True, "result": updates})
         values = json.loads(request.content)
         assert method == "sendMessage" and values["chat_id"] == CHAT
         self.telegrams.append(values["text"])

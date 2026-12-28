@@ -317,8 +317,10 @@ def test_choosing_telegram(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     caplog.set_level("DEBUG")
-    answers(["", "y", "", ""], [BOT])
+    api.empty_answers = 3  # the message comes while the setup waits
+    answers(["y", "", ""], [BOT])
     assert run("alerts", "setup") == 0
+    assert "https://t.me/example_bot" in capfd.readouterr().out
     assert home.settings().telegram_chat == CHAT
     assert home.telegram_token_file.stat().st_mode & 0o777 == 0o600
     assert run("alerts", "test") == 0
@@ -341,9 +343,9 @@ def test_a_telegram_setup_that_fails_changes_nothing(
 ) -> None:
     before = home.settings_file.read_text()
     bot = {"wrong token": "1:wrong", "no token": "hello/there"}.get(problem, BOT)
-    api.wrote_to_bot = problem != "no message"
+    api.empty_answers = 1000 if problem == "no message" else 0
     api.telegram_down = problem == "offline"
-    answers(["", "n"], [bot])
+    answers(["n"], [bot])
     assert run("alerts", "setup") == 1
     assert home.settings_file.read_text() == before
     assert not home.telegram_token_file.exists()
